@@ -153,15 +153,37 @@ Send $editor 0x0102 3
 Wait-Answering 2
 if ([Win]::IsWindowVisible($editor)) { throw 'Copying did not close the editor' }
 if (Count-Differences $saved ([System.Windows.Forms.Clipboard]::GetImage())) { throw 'The copied picture is not the saved one' }
+
+# Windows makes some objects of its own for the first editor. A leak grows with every picture.
+$used = Measure-App
+foreach ($i in 1..5) {
+    Send $overlay 0x0312 2
+    Wait-Answering 1
+    Send $overlay 0x0201 1 (At 100 100)
+    Send $overlay 0x0200 1 (At 499 399)
+    Send $overlay 0x0202 0 (At 499 399)
+    Wait-Answering 1
+    if (-not [Win]::IsWindowVisible($preview)) { throw "Picture $i has no preview" }
+    Send $preview 0x0202
+    Wait-Answering 1
+    if (-not [Win]::IsWindowVisible($editor)) { throw "Picture $i did not open the editor" }
+    Send $editor 0x0201 1 (At 260 300)
+    Send $editor 0x0200 1 (At 420 180)
+    Send $editor 0x0202 0 (At 420 180)
+    Send $editor 0x0102 3
+    Wait-Answering 1
+    if ([Win]::IsWindowVisible($editor)) { throw "Picture $i did not close the editor" }
+}
 $form.Close()
 
-$used = Measure-App
-Write-Host "smoke: after a picture $($used.PrivateMB) MB private"
-$before, $idle, $used | Format-Table | Out-String | Write-Host
+$more = Measure-App
+Write-Host "smoke: after one picture $($used.PrivateMB) MB private, after six $($more.PrivateMB) MB"
+$before, $idle, $used, $more | Format-Table | Out-String | Write-Host
 Send $overlay 0x0010
 if (-not $app.WaitForExit(5000)) { $app.Kill(); throw 'The tool did not quit' }
 if ($app.ExitCode -ne 0) { throw "The tool quit with code $($app.ExitCode)" }
 if ($idle.PrivateMB -gt 10) { throw "Idle memory is $($idle.PrivateMB) MB; the limit is 10" }
 if ($cpuPercent -gt 0.1) { throw 'Idle CPU is above 0.1% of one core' }
-if ($used.Gdi - $before.Gdi -gt 4) { throw 'The tool leaks GDI objects' }
+if ($more.Gdi - $used.Gdi -gt 1 -or $more.User - $used.User -gt 1) { throw 'The tool leaks GDI or USER objects' }
+if ($more.PrivateMB - $used.PrivateMB -gt 1) { throw 'The tool leaks memory' }
 Write-Host 'smoke: ok'
