@@ -97,20 +97,25 @@ Save-Picture 'overlay' $overlay
 $number = [Win]::GetClipboardSequenceNumber()
 $clock = [System.Diagnostics.Stopwatch]::StartNew()
 Send $overlay 0x0202 0 (At 499 399)
-while ([Win]::GetClipboardSequenceNumber() -eq $number -and $clock.ElapsedMilliseconds -lt 5000) { }
+while ([Win]::GetClipboardSequenceNumber() -eq $number -and $clock.ElapsedMilliseconds -lt 5000) {
+    # This script owns the clipboard, and Windows waits for the old owner before it lets go.
+    [System.Windows.Forms.Application]::DoEvents()
+}
+if ($clock.ElapsedMilliseconds -ge 5000) { throw 'The clipboard did not change' }
 Write-Host "smoke: on the clipboard $($clock.ElapsedMilliseconds) ms after the button came up"
 Start-Sleep 1
+if ([Win]::IsWindowVisible($overlay) -or -not [Win]::IsWindowVisible($preview)) { throw 'The preview should follow the overlay' }
 $got = [System.Windows.Forms.Clipboard]::GetImage()
+# The preview only stays for a few seconds.
+Send $preview 0x0202
+Start-Sleep 2
+if (-not [Win]::IsWindowVisible($editor)) { throw 'A click on the preview did not open the editor' }
 if (-not $got) { throw 'There is no picture on the clipboard' }
 if ($got.Width -ne 400 -or $got.Height -ne 300) { throw "The picture is $($got.Width) x $($got.Height)" }
 $wrong = Count-Differences $want $got
 if ($wrong) { throw "$wrong of the pixels that were compared differ from the screen" }
 Write-Host 'smoke: the picture on the clipboard is what the screen showed'
-if ([Win]::IsWindowVisible($overlay) -or -not [Win]::IsWindowVisible($preview)) { throw 'The preview should follow the overlay' }
 
-Send $preview 0x0202
-Start-Sleep 2
-if (-not [Win]::IsWindowVisible($editor)) { throw 'A click on the preview did not open the editor' }
 # The arrow tool is chosen at the start. The picture lies in the middle, under the bar.
 Send $editor 0x0201 1 (At 260 300)
 Send $editor 0x0200 1 (At 420 180)
