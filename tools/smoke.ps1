@@ -17,7 +17,7 @@ public static class Win {
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
-    [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
+    [DllImport("user32.dll")] public static extern bool IsClipboardFormatAvailable(uint format);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern uint GetGuiResources(IntPtr process, uint kind);
 }
@@ -61,6 +61,16 @@ function Save-Picture($name, $window) {
     (Get-Screen $r.Left $r.Top ($r.Right - $r.Left) ($r.Bottom - $r.Top)).Save((Join-Path (Get-Location) "$Pictures\$name.png"))
 }
 
+# This script owns the clipboard for a while, and Windows waits for the old owner before it lets the
+# next program in. So the script must keep answering messages while it waits.
+function Wait-Answering([int]$seconds) {
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($clock.ElapsedMilliseconds -lt $seconds * 1000) {
+        [System.Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Milliseconds 10
+    }
+}
+
 function Count-Differences($a, $b) {
     $n = 0
     for ($y = 0; $y -lt $a.Height; $y += 3) { for ($x = 0; $x -lt $a.Width; $x += 3) {
@@ -98,21 +108,20 @@ Send $overlay 0x0200 1 (At 300 250)
 Send $overlay 0x0200 1 (At 499 399)
 Start-Sleep 1
 Save-Picture 'overlay' $overlay
-$number = [Win]::GetClipboardSequenceNumber()
 $clock = [System.Diagnostics.Stopwatch]::StartNew()
 Send $overlay 0x0202 0 (At 499 399)
-while ([Win]::GetClipboardSequenceNumber() -eq $number -and $clock.ElapsedMilliseconds -lt 5000) {
-    # This script owns the clipboard, and Windows waits for the old owner before it lets go.
+# 8 is CF_DIB. The clipboard was empty, so this waits for the whole picture.
+while (-not [Win]::IsClipboardFormatAvailable(8) -and $clock.ElapsedMilliseconds -lt 5000) {
     [System.Windows.Forms.Application]::DoEvents()
 }
-if ($clock.ElapsedMilliseconds -ge 5000) { throw 'The clipboard did not change' }
+if ($clock.ElapsedMilliseconds -ge 5000) { throw 'The picture did not reach the clipboard' }
 Write-Host "smoke: on the clipboard $($clock.ElapsedMilliseconds) ms after the button came up"
-Start-Sleep 1
+Wait-Answering 1
 if ([Win]::IsWindowVisible($overlay) -or -not [Win]::IsWindowVisible($preview)) { throw 'The preview should follow the overlay' }
 $got = [System.Windows.Forms.Clipboard]::GetImage()
 # The preview only stays for a few seconds.
 Send $preview 0x0202
-Start-Sleep 2
+Wait-Answering 2
 if (-not [Win]::IsWindowVisible($editor)) { throw 'A click on the preview did not open the editor' }
 if (-not $got) { throw 'There is no picture on the clipboard' }
 if ($got.Width -ne 400 -or $got.Height -ne 300) { throw "The picture is $($got.Width) x $($got.Height)" }
@@ -124,11 +133,11 @@ Write-Host 'smoke: the picture on the clipboard is what the screen showed'
 Send $editor 0x0201 1 (At 260 300)
 Send $editor 0x0200 1 (At 420 180)
 Send $editor 0x0202 0 (At 420 180)
-Start-Sleep 1
+Wait-Answering 1
 Save-Picture 'editor' $editor
 $folder = Join-Path ([Environment]::GetFolderPath('MyPictures')) 'Screenshots'
 Send $editor 0x0102 19
-Start-Sleep 2
+Wait-Answering 2
 $file = Get-ChildItem $folder -Filter 'Screenshot *.png' -ErrorAction SilentlyContinue | Select-Object -Last 1
 if (-not $file) { throw 'Nothing was saved' }
 $saved = [System.Drawing.Image]::FromFile($file.FullName)
@@ -137,7 +146,7 @@ $marked = Count-Differences $want $saved
 if (-not $marked) { throw 'The arrow is not in the saved picture' }
 Write-Host "smoke: saved $($file.Name), $($file.Length) bytes, with the arrow"
 Send $editor 0x0102 3
-Start-Sleep 2
+Wait-Answering 2
 if ([Win]::IsWindowVisible($editor)) { throw 'Copying did not close the editor' }
 if (Count-Differences $saved ([System.Windows.Forms.Clipboard]::GetImage())) { throw 'The copied picture is not the saved one' }
 $form.Close()
