@@ -71,7 +71,8 @@ fn run(move start: App) needs { Desktop } {
             let event = msg.lparam.to_u64().to_u32()
             if event == winapi.WM_LBUTTONUP { app.begin() }
             if event == winapi.WM_RBUTTONUP { app.menu() }
-        } else if kind == winapi.WM_TIMER {
+        } else if kind == winapi.WM_TIMER && msg.hwnd == app.preview && msg.wparam == PREVIEW_TIMER {
+            // Windows' own hidden windows on this thread have timers too.
             app.drop_preview()
         } else if kind == winapi.WM_REGISTERED && msg.wparam == explorer_restarted.to_u64() && msg.hwnd == app.overlay {
             app.show_icon(winapi.NIM_ADD)

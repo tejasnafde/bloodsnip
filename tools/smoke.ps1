@@ -118,6 +118,10 @@ if ($clock.ElapsedMilliseconds -ge 5000) { throw 'The picture did not reach the 
 Write-Host "smoke: on the clipboard $($clock.ElapsedMilliseconds) ms after the button came up"
 Wait-Answering 1
 if ([Win]::IsWindowVisible($overlay) -or -not [Win]::IsWindowVisible($preview)) { throw 'The preview should follow the overlay' }
+# A timer that is not the preview's own must not close it.
+Send $preview 0x0113 99
+Wait-Answering 1
+if (-not [Win]::IsWindowVisible($preview)) { throw 'A foreign timer closed the preview' }
 $got = [System.Windows.Forms.Clipboard]::GetImage()
 # The preview only stays for a few seconds.
 Send $preview 0x0202
