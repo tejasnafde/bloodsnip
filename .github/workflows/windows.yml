@@ -45,6 +45,8 @@ jobs:
 
       - name: Check and test
         run: |
+          # Blood's PNG reader, only for a test. package.lock pins it.
+          blood pkg fetch; if ($LASTEXITCODE) { exit 1 }
           blood check; if ($LASTEXITCODE) { exit 1 }
           blood test; if ($LASTEXITCODE) { exit 1 }
 
