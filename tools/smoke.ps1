@@ -75,6 +75,9 @@ $idle = Measure-App
 $cpuPercent = ($idle.CpuMs - $before.CpuMs) / ($Seconds * 10)
 Write-Host ('smoke: idle {0} MB private, {1:N3}% of one core' -f $idle.PrivateMB, $cpuPercent)
 
+# Only the desktop may be in the pictures, which are public.
+(New-Object -ComObject Shell.Application).MinimizeAll()
+Start-Sleep 2
 # A small window with known colours to take a picture of.
 $form = New-Object System.Windows.Forms.Form -Property @{ FormBorderStyle = 'None'; StartPosition = 'Manual'; Left = 80; Top = 80; Width = 460; Height = 340; TopMost = $true; BackColor = 'White' }
 $label = New-Object System.Windows.Forms.Label -Property @{ Text = 'Bloodsnip test'; Left = 60; Top = 60; Width = 260; Height = 40; BackColor = 'LightSkyBlue'; Font = (New-Object System.Drawing.Font 'Segoe UI', 18) }
@@ -84,6 +87,7 @@ $form.Show()
 Start-Sleep 1
 [System.Windows.Forms.Application]::DoEvents()
 $want = Get-Screen 100 100 400 300
+if (($want.GetPixel(5, 5).ToArgb() -band 0xFFFFFF) -ne 0xFFFFFF) { throw 'The test window is not in front' }
 
 [System.Windows.Forms.Clipboard]::Clear()
 Send $overlay 0x0312 2
