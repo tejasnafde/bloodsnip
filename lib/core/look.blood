@@ -1,0 +1,265 @@
+/// Where things are in clottr's windows, in points from the upper left corner. The app and the drawings
+/// for Linux both read it.
+namespace core
+
+pub const ACCENT: u32 = 0xE51732
+pub const GROUND: u32 = 0x1C1C1E
+pub const INK: u32 = 0xF2F2F4
+/// Out of 100: how dark the frozen screen gets around the selection.
+pub const DIM: u64 = 42
+
+pub const TOAST_H: i64 = 34
+/// Room for a short text at 13 points. What is longer gets cut by the layer.
+pub fn toast_width(text: str) -> i64 {
+    let n: i64 = 0
+    for _c in text.chars() { n += 8 }
+    std.num.clamp<i64>(n + 32, 80, 460)
+}
+
+pub const LENS: i64 = 120
+/// Screen pixels across the lens. Odd, so that one is in the middle.
+pub const LENS_PIXELS: i64 = 15
+/// From the pointer to the lens, and from the selection to its size.
+pub const LENS_GAP: i64 = 44
+pub const TAG_H: i64 = 22
+pub const TAG_GAP: i64 = 14
+
+/// `412 × 230`, in pixels of the picture.
+pub fn size_text(w: i64, h: i64) -> str { "$w × $h" }
+
+/// Room for a text in the tag's 12 pt digits, which are all equally wide.
+pub fn tag_width(text: str) -> i64 {
+    let n: i64 = 0
+    for c in text.chars() { n += if c == 32 { 4 } else { 8 } }
+    n + 16
+}
+
+/// What the lens shows, in parts of the whole picture: x, y, width, height from 0 to 1.
+pub fn lens_part(p: Point, s: Shape) -> (f64, f64, f64, f64) {
+    let w = s.w.to_f64()
+    let h = s.h.to_f64()
+    let n = LENS_PIXELS.to_f64()
+    ((p.x.to_f64() - (n - 1.0) / 2.0) / w, (p.y.to_f64() - (n - 1.0) / 2.0) / h, n / w, n / h)
+}
+
+/// The preview in the lower right corner after a capture.
+@derive(Copy, Eq, Show)
+pub struct Preview { pub panel: Area, pub picture: Area }
+
+pub const PREVIEW_W: i64 = 112
+pub const PREVIEW_BUTTON: i64 = 26
+pub const PREVIEW_SECONDS: u64 = 5
+
+/// The picture is fitted into the panel and never enlarged. `w` and `h` are its size in points.
+pub fn preview(w: i64, h: i64, screen: Area) -> Preview {
+    let most_h: i64 = 96
+    let wide = PREVIEW_W - 8
+    let pw = low(w, wide)
+    let ph = high(1, h * pw / high(1, w))
+    if ph > most_h - 8 { ph = most_h - 8; pw = high(1, w * ph / high(1, h)) }
+    let high_enough = high(ph + 8, 48)
+    let panel = Area { x: screen.right() - PREVIEW_W - 20, y: screen.bottom() - high_enough - 20, w: PREVIEW_W, h: high_enough }
+    Preview { panel, picture: Area { x: (PREVIEW_W - pw) / 2, y: (high_enough - ph) / 2, w: pw, h: ph } }
+}
+
+/// The preview's buttons, side by side in the middle: save, pin and close.
+pub fn preview_button(p: Preview, i: i64) -> Area {
+    let gap: i64 = 6
+    let all = 3 * PREVIEW_BUTTON + 2 * gap
+    Area { x: (p.panel.w - all) / 2 + i * (PREVIEW_BUTTON + gap), y: (p.panel.h - PREVIEW_BUTTON) / 2, w: PREVIEW_BUTTON, h: PREVIEW_BUTTON }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Control { Keys, Check, Folder, Text, Choice, Hidden, Note }
+
+/// Whether clottr offers to read text.
+pub const READS: bool = true
+
+/// One line of the settings. `label` stands left of the control, `text` in it.
+@derive(Eq, Show)
+pub struct Line { pub label: str, pub control: Control, pub text: str, pub box: Area }
+
+pub const SETTINGS_W: i64 = 400
+pub const LABEL_W: i64 = 116
+
+/// The order of `settings()`, which is also each control's number.
+pub const SET_AREA: u64 = 0
+pub const SET_WINDOW: u64 = 1
+pub const SET_SCREEN: u64 = 2
+pub const SET_AGAIN: u64 = 3
+pub const SET_TEXT: u64 = 4
+pub const SET_COLOR: u64 = 5
+pub const SET_MEASURE: u64 = 6
+pub const SET_SCROLL: u64 = 7
+pub const SET_COPY: u64 = 8
+pub const SET_PREVIEW: u64 = 9
+pub const SET_EDITOR: u64 = 10
+pub const SET_SAVE: u64 = 11
+pub const SET_FOLDER: u64 = 12
+pub const SET_NAME: u64 = 13
+pub const SET_FORMAT: u64 = 14
+pub const SET_HALF: u64 = 15
+pub const SET_SHADOW: u64 = 16
+pub const SET_NOTATION: u64 = 17
+pub const SET_BREAKS: u64 = 18
+pub const SET_KEEP: u64 = 19
+/// Shown only while captures are kept.
+pub const SET_KEEP_NOTE: u64 = 20
+pub const SET_LOGIN: u64 = 21
+
+pub fn settings() -> Vec<Line> {
+    let out: Vec<Line> = []
+    let y: i64 = 20
+    let rows: [(str, Control, str, i64); 22] = [
+        ("Area", .Keys, "⇧⌘S", 0), ("Window", .Keys, "", 0), ("Screen", .Keys, "", 0), ("Same area", .Keys, "", 0), ("Read text", .Keys, "", 0), ("Color", .Keys, "", 0), ("Measure", .Keys, "", 0), ("Scrolling", .Keys, "", 0),
+        ("After capture", .Check, "Copy", 14), ("", .Check, "Show preview", 0), ("", .Check, "Open editor", 0), ("", .Check, "Save", 0),
+        ("Folder", .Folder, "Pictures", 14), ("Name", .Text, DEFAULT_PATTERN, 0), ("Format", .Choice, "PNG", 0), ("", .Check, "Half size", 0),
+        ("Windows", .Check, "With shadow", 14), ("Colors", .Choice, "HEX", 0), ("Text", .Check, "Line breaks", 0), ("Earlier", .Check, "Keep the last 10", 0), ("", .Note, "The originals still show what you blur.", -4), ("Login", .Check, "Open clottr", 0),
+    ]
+    for (label, control, text, gap) in rows {
+        // A line that isn't offered keeps its number, but takes no room.
+        if !READS && out.len() == SET_TEXT || !READS && out.len() == SET_BREAKS {
+            out.push(Line { label: "", control: .Hidden, text: "", box: Area { x: 0, y: 0, w: 0, h: 0 } })
+            continue
+        }
+        y += gap
+        let h: i64 = if control is .Check { 20 } else if control is .Note { 16 } else { 26 }
+        let w: i64 = match control { .Keys => 110, .Choice => 110, _ => SETTINGS_W - LABEL_W - 52 }
+        out.push(Line { label: label.clone(), control, text: text.clone(), box: Area { x: LABEL_W + 32, y, w, h } })
+        y += h + 6
+    }
+    out
+}
+
+pub fn settings_height() -> i64 {
+    let last: i64 = 0
+    for line in settings() { last = line.box.bottom() }
+    last + 20
+}
+
+/// The editor's tools, in the order they stand in the bar. Each has a key.
+@derive(Copy, Eq, Show)
+pub enum Tool { Select, Crop, Draw { kind: Kind }, Fill { kind: Kind }, Rough { kind: Kind } }
+
+/// A `solid` sign is filled instead of drawn with lines.
+pub struct ToolLook { pub tool: Tool, pub sign: str, pub key: str, pub solid: bool }
+
+pub fn tools() -> Vec<ToolLook> {
+    [
+        ToolLook { tool: .Select, sign: SIGN_SELECT, key: "v", solid: false },
+        ToolLook { tool: .Crop, sign: SIGN_CROP, key: "c", solid: false },
+        ToolLook { tool: .Draw(.Arrow), sign: SIGN_ARROW, key: "a", solid: false },
+        ToolLook { tool: .Draw(.Line), sign: SIGN_LINE_TOOL, key: "l", solid: false },
+        ToolLook { tool: .Draw(.Box), sign: SIGN_BOX, key: "r", solid: false },
+        ToolLook { tool: .Draw(.Circle), sign: SIGN_CIRCLE, key: "o", solid: false },
+        ToolLook { tool: .Draw(.Pen), sign: SIGN_PEN, key: "p", solid: false },
+        ToolLook { tool: .Draw(.Marker), sign: SIGN_MARKER, key: "h", solid: false },
+        ToolLook { tool: .Draw(.Text), sign: SIGN_TEXT, key: "t", solid: false },
+        ToolLook { tool: .Draw(.Step), sign: SIGN_STEP, key: "n", solid: false },
+        ToolLook { tool: .Draw(.Blur), sign: SIGN_BLUR, key: "b", solid: false },
+        ToolLook { tool: .Draw(.Pixelate), sign: SIGN_PIXELATE, key: "x", solid: true },
+        ToolLook { tool: .Draw(.Erase), sign: SIGN_ERASE, key: "e", solid: false },
+        ToolLook { tool: .Draw(.Spotlight), sign: SIGN_SPOTLIGHT, key: "s", solid: false },
+        ToolLook { tool: .Fill(.Box), sign: SIGN_BOX, key: "f", solid: true },
+        ToolLook { tool: .Fill(.Circle), sign: SIGN_CIRCLE, key: "g", solid: true },
+        ToolLook { tool: .Fill(.Blur), sign: SIGN_BLUR_TEXT, key: "m", solid: false },
+        ToolLook { tool: .Draw(.Detail), sign: SIGN_DETAIL, key: "d", solid: false },
+        ToolLook { tool: .Draw(.Ruler), sign: SIGN_RULER, key: "u", solid: false },
+        ToolLook { tool: .Rough(.Arrow), sign: SIGN_ROUGH_ARROW, key: "q", solid: false },
+        ToolLook { tool: .Rough(.Box), sign: SIGN_ROUGH_BOX, key: "w", solid: false },
+        ToolLook { tool: .Rough(.Circle), sign: SIGN_ROUGH_CIRCLE, key: "y", solid: false },
+    ]
+}
+
+/// The places in the bar, each with the numbers of its tools. The first one shows, and the others come
+/// out when the mouse button stays down.
+pub fn slots() -> Vec<Vec<u64>> { [[0], [1], [2, 3, 19, 18], [4, 5, 14, 15, 20, 21], [6, 7], [8], [9], [10, 16, 11, 12], [13, 17]] }
+
+/// How long the button has to stay down, in milliseconds.
+pub const LONG_PRESS: u64 = 300
+
+/// The relatives of slot `i`, in a row under it.
+pub fn relatives(i: u64, w: i64) -> (Area, Vec<(u64, Area)>) {
+    let all = slots()
+    let out: Vec<(u64, Area)> = []
+    let x: i64 = 0
+    for (part, a) in bar(w) { if part == BarPart.Slot(i) { x = a.x } }
+    let y = BAR_H + 6
+    for k in 0..all[i].len() { out.push((all[i][k], Area { x: x + k.to_i64() * BAR_ITEM, y, w: BAR_ITEM, h: BAR_ITEM })) }
+    (Area { x: x - 4, y: y - 4, w: all[i].len().to_i64() * BAR_ITEM + 8, h: BAR_ITEM + 8 }, move out)
+}
+
+pub const COLORS: [u32; 6] = [ACCENT, 0xFF9F0A, 0xFFD60A, 0x30D158, 0x0A84FF, 0xFFFFFF]
+/// Thickness of lines, in points of the picture.
+pub const SIZES: [i64; 3] = [2, 4, 8]
+
+/// Points on screen within which a mark snaps to a line.
+pub const SNAP: f64 = 5.0
+
+pub const BAR_H: i64 = 44
+pub const BAR_ITEM: i64 = 30
+pub const DOT: i64 = 18
+pub const CANVAS_GROUND: u32 = 0x141416
+
+/// What stands in the bar, from left to right.
+@derive(Copy, Eq, Show)
+pub enum BarPart { Slot { i: u64 }, Color { i: u64 }, Size { i: u64 }, Add, Backdrop, Undo, Redo, Save }
+
+/// Everything in the bar and its place. Tools start at the left, colors and sizes follow, the rest is at the right.
+pub fn bar(w: i64) -> Vec<(BarPart, Area)> {
+    let out: Vec<(BarPart, Area)> = []
+    let y = (BAR_H - BAR_ITEM) / 2
+    let x: i64 = 10
+    for i in 0..slots().len() {
+        // A little air after choosing, and before what changes the picture itself.
+        if i == 2 || i == 7 { x += 8 }
+        out.push((.Slot(i), Area { x, y, w: BAR_ITEM, h: BAR_ITEM }))
+        x += BAR_ITEM
+    }
+    x += 14
+    // The seventh is the color of one's own choice.
+    for i in 0u64..7 { out.push((.Color(i), Area { x, y: (BAR_H - DOT) / 2, w: DOT, h: DOT })); x += DOT + 6 }
+    x += 8
+    for i in 0u64..3 { out.push((.Size(i), Area { x, y, w: 24, h: BAR_ITEM })); x += 24 }
+    let right = w - 10
+    for part in [BarPart.Save, BarPart.Redo, BarPart.Undo, BarPart.Backdrop, BarPart.Add] { right -= BAR_ITEM; out.push((part, Area { x: right, y, w: BAR_ITEM, h: BAR_ITEM })) }
+    out
+}
+
+/// The narrowest editor in which nothing in the bar touches.
+pub fn editor_least() -> i64 { 10 + 9 * BAR_ITEM + 16 + 14 + 7 * (DOT + 6) + 8 + 72 + 24 + 5 * BAR_ITEM + 10 }
+
+/// The editor's window for a picture of `w` by `h` points on a screen with `free` room: the picture at
+/// full size if it fits, and never a tiny window.
+pub fn editor_window(w: i64, h: i64, free: Area) -> Area {
+    let most_w = free.w - 80
+    let most_h = free.h - 80
+    let ww = low(most_w, high(editor_least(), w + 80))
+    let wh = low(most_h, high(420, h + BAR_H + 80))
+    Area { x: free.x + (free.w - ww) / 2, y: free.y + (free.h - wh) / 2, w: ww, h: wh }
+}
+
+/// Which part of the picture is where: picture pixel `x`, `y` lies in the upper left corner of the
+/// canvas, and one pixel is `zoom` points large.
+@derive(Copy, Eq, Show)
+pub struct Glass { pub x: f64, pub y: f64, pub zoom: f64 }
+
+/// The whole of `a` in a canvas of `w` by `h` points with some air, but not larger than `most` per pixel.
+pub fn fit(a: Area, w: i64, h: i64, air: i64, most: f64) -> Glass {
+    let zx = high(1, w - 2 * air).to_f64() / high(1, a.w).to_f64()
+    let zy = high(1, h - 2 * air).to_f64() / high(1, a.h).to_f64()
+    let zoom = if zx < zy { zx } else { zy }
+    if zoom > most { zoom = most }
+    Glass { x: a.x.to_f64() - (w.to_f64() / zoom - a.w.to_f64()) / 2.0, y: a.y.to_f64() - (h.to_f64() / zoom - a.h.to_f64()) / 2.0, zoom }
+}
+
+/// Zooms by `by` with the point `px`, `py` of the canvas staying on the same pixel.
+pub fn Glass.zoomed(g: Glass, by: f64, px: f64, py: f64) -> Glass {
+    let zoom = g.zoom * by
+    if zoom < 0.05 { zoom = 0.05 }
+    if zoom > 32.0 { zoom = 32.0 }
+    Glass { x: g.x + px / g.zoom - px / zoom, y: g.y + py / g.zoom - py / zoom, zoom }
+}
+pub fn Glass.panned(g: Glass, dx: f64, dy: f64) -> Glass { Glass { x: g.x - dx / g.zoom, y: g.y - dy / g.zoom, zoom: g.zoom } }
+pub fn Glass.pixel(g: Glass, px: f64, py: f64) -> Pt { Pt { x: (g.x + px / g.zoom).to_f32(), y: (g.y + py / g.zoom).to_f32() } }
+pub fn Glass.place(g: Glass, p: Pt) -> (f64, f64) { ((p.x.to_f64() - g.x) * g.zoom, (p.y.to_f64() - g.y) * g.zoom) }

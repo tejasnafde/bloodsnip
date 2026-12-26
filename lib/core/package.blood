@@ -1,0 +1,6 @@
+/// Everything in clottr that needs no Mac.
+Package {
+    name: "core"
+    caps: []
+    test_deps: [Dep { name: "image", source: .Blood }]
+}

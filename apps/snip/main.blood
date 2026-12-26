@@ -1,0 +1,432 @@
+/// The tray icon, three windows and one event loop. While it waits it holds no picture, and no timer
+/// runs.
+namespace snip
+
+const NAME: str = "Bloodsnip"
+const PREVIEW_TIMER: u64 = 1
+/// How long the small preview stays.
+const PREVIEW_MS: u32 = 6000
+const PREVIEW_WIDTH: i32 = 220
+/// Drags smaller than this are clicks that slipped.
+const LEAST: i64 = 4
+
+bundle Desktop = { winapi.Kernel, winapi.User, winapi.Gdi, winapi.Shell, winapi.Dwm, winapi.Registry, winapi.Folders, std.Unsafe, std.sys.Fs }
+
+/// A finished cut from the screen.
+struct Shot { px: Vec<u32>, w: u64, h: u64 }
+
+struct App {
+    /// Covers every screen while an area is chosen. It also owns the tray icon.
+    overlay: u64
+    preview: u64
+    editor: u64
+    icon: u64
+    /// Where the overlay lies.
+    screens: winapi.Rect = winapi.Rect {}
+    frozen: winapi.Picture
+    dim: winapi.Picture
+    choosing: bool = false
+    from: Option<core.Point> = .None
+    area: core.Area = core.Area { x: 0, y: 0, w: 0, h: 0 }
+    /// The last shot, for as long as its preview is there.
+    shot: Option<Shot> = .None
+    small: winapi.Picture
+    /// What the editor works on, and the picture it shows.
+    work: Option<Editor> = .None
+    canvas: winapi.Picture
+}
+
+pub fn main() -> u8 {
+    provide { std.Unsafe, winapi.Kernel, winapi.User, winapi.Gdi, winapi.Shell, winapi.Dwm, winapi.Registry, winapi.Folders, winapi.Callbacks, std.sys.Host } {
+        if winapi.is_running(NAME) { return 0 }
+        if !winapi.register(NAME, winapi.CROSS) || !winapi.register("$NAME window", winapi.ARROW) { return 2 }
+        let overlay = winapi.open(NAME, NAME, winapi.EX_PANEL)
+        let preview = winapi.open("$NAME window", "$NAME preview", winapi.EX_PANEL)
+        let editor = winapi.open_framed("$NAME window", "$NAME editor")
+        if overlay == 0 || preview == 0 || editor == 0 { return 3 }
+        run(App { overlay, preview, editor, icon: 0, frozen: winapi.Picture.none(), dim: winapi.Picture.none(), small: winapi.Picture.none(), canvas: winapi.Picture.none() })
+        0
+    }
+}
+
+fn run(move start: App) needs { Desktop } {
+    let app = move start
+    // DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND
+    let round: u32 = 2
+    let _ = winapi.Dwm.set_attribute(app.preview, 33, mut round, 4)
+    // Print Screen may belong to another program. Ctrl+Alt+S always works then. MOD_NOREPEAT is 0x4000.
+    let _ = winapi.User.register_hot_key(app.overlay, 1, 0x4000, 0x2C)
+    let _ = winapi.User.register_hot_key(app.overlay, 2, 0x4003, 0x53)
+    let explorer_restarted = winapi.User.register_message(winapi.wide("TaskbarCreated"))
+    let side = draw.px(16, winapi.User.dpi_for_window(app.overlay)).to_u32()
+    app.icon = winapi.icon_from_pixels(frame_icon(side.to_u64()), side)
+    app.show_icon(winapi.NIM_ADD)
+
+    let msg = winapi.Msg {}
+    while winapi.User.get_message(mut msg, 0, 0, 0) > 0 {
+        let kind = msg.message
+        if kind == winapi.WM_HOTKEY {
+            app.begin()
+        } else if kind == winapi.WM_TRAY {
+            let event = msg.lparam.to_u64().to_u32()
+            if event == winapi.WM_LBUTTONUP { app.begin() }
+            if event == winapi.WM_RBUTTONUP { app.menu() }
+        } else if kind == winapi.WM_TIMER {
+            app.drop_preview()
+        } else if kind == winapi.WM_REGISTERED && msg.wparam == explorer_restarted.to_u64() && msg.hwnd == app.overlay {
+            app.show_icon(winapi.NIM_ADD)
+        } else if kind == winapi.WM_KEYDOWN {
+            // This posts the typed character as WM_CHAR.
+            let _ = winapi.User.translate_message(msg)
+        } else if msg.hwnd == app.overlay && app.on_overlay(kind, msg) {
+        } else if msg.hwnd == app.preview && app.on_preview(kind, msg) {
+        } else if msg.hwnd == app.editor && app.on_editor(kind, msg) {
+        } else {
+            let _ = winapi.User.dispatch_message(msg)
+        }
+    }
+    app.show_icon(winapi.NIM_DELETE)
+    let _ = winapi.User.destroy_icon(app.icon)
+}
+
+/// Four corners of a frame, white on clear, so it shows on dark and coloured taskbars.
+fn frame_icon(side: u64) -> Vec<u32> {
+    let out = Vec.filled<u32>(side * side, 0)
+    let thick = std.num.max(side / 8, 1)
+    let long = side * 3 / 8
+    for y in 0..side { for x in 0..side {
+        let near_x = x < long || x >= side - long
+        let near_y = y < long || y >= side - long
+        let edge_x = x < thick || x >= side - thick
+        let edge_y = y < thick || y >= side - thick
+        if edge_x && near_y || edge_y && near_x { out[y * side + x] = 0xFFE5484D }
+    } }
+    out
+}
+
+/// Freezes the screens and lets the user choose an area.
+fn App.begin(mut a: App) needs { Desktop } {
+    if a.choosing { return }
+    a.drop_preview()
+    a.screens = winapi.all_screens()
+    a.frozen = winapi.capture(a.screens)
+    a.dim = a.frozen.dimmed()
+    if a.dim.dc == 0 {
+        a.frozen.close()
+        return
+    }
+    a.choosing = true
+    a.from = .None
+    a.area = core.Area { x: 0, y: 0, w: 0, h: 0 }
+    let s = a.screens
+    let _ = winapi.User.set_window_pos(a.overlay, winapi.TOPMOST, s.left, s.top, s.right - s.left, s.bottom - s.top, winapi.SHOW_QUIETLY)
+    // For the Escape key.
+    let _ = winapi.User.set_foreground(a.overlay)
+    a.draw_overlay()
+}
+
+fn App.stop_choosing(mut a: App) needs { Desktop } {
+    let _ = winapi.User.show_window(a.overlay, 0)
+    a.choosing = false
+    a.frozen.close()
+    a.dim.close()
+}
+
+fn App.draw_overlay(a: App) needs { Desktop } {
+    if !a.choosing { return }
+    let all = winapi.Rect { left: 0, top: 0, right: a.dim.w, bottom: a.dim.h }
+    let stamps: Vec<winapi.Stamp> = [winapi.Stamp { dc: a.dim.dc, from: all, to: all }]
+    let shapes: Vec<draw.Shape> = []
+    if !a.area.is_empty() {
+        let r = rect(a.area)
+        stamps.push(winapi.Stamp { dc: a.frozen.dc, from: r, to: r })
+        let w = r.right - r.left
+        let h = r.bottom - r.top
+        outline(mut shapes, r.left, r.top, w, h, 0xFFFFFF)
+        let dpi = winapi.User.dpi_for_window(a.overlay)
+        let text = "$w x $h"
+        let tag = core.tag_place(a.area, draw.px(12 + 8 * text.len().to_i32(), dpi).to_i64(), draw.px(22, dpi).to_i64(), draw.px(6, dpi).to_i64(), a.frozen.area())
+        let t = rect(tag)
+        shapes.push(draw.Shape.Fill { x: t.left, y: t.top, w: t.right - t.left, h: t.bottom - t.top, color: 0x111111 })
+        shapes.push(draw.Shape.Text { x: t.left + draw.px(6, dpi), y: t.top + draw.px(3, dpi), w: t.right - t.left, size: draw.px(13, dpi), color: 0xFFFFFF, right: false, text })
+    }
+    winapi.present(a.overlay, 0, stamps, shapes)
+}
+
+fn rect(a: core.Area) -> winapi.Rect {
+    winapi.Rect { left: a.x.to_i32(), top: a.y.to_i32(), right: a.right().to_i32(), bottom: a.bottom().to_i32() }
+}
+
+fn point(lparam: i64) -> core.Point {
+    let (x, y) = winapi.mouse_at(lparam)
+    core.Point { x: x.to_i64(), y: y.to_i64() }
+}
+
+/// Returns false for a message that Windows should handle.
+fn App.on_overlay(mut a: App, kind: u32, msg: winapi.Msg) -> bool needs { Desktop } {
+    if kind == winapi.RELAY + winapi.WM_CLOSE {
+        // Alt+F4 while choosing only stops that. Otherwise Windows or a script asks the app to quit.
+        if a.choosing { a.stop_choosing() } else { winapi.User.post_quit(0) }
+        return true
+    }
+    if !a.choosing { return false }
+    if kind == winapi.RELAY + winapi.WM_PAINT {
+        a.draw_overlay()
+    } else if kind == winapi.WM_LBUTTONDOWN {
+        a.from = .Some(point(msg.lparam))
+    } else if kind == winapi.WM_MOUSEMOVE {
+        let .Some(from) = a.from else { return true }
+        let area = core.dragged(from, point(msg.lparam), false, a.frozen.area())
+        if area != a.area {
+            a.area = area
+            a.draw_overlay()
+        }
+    } else if kind == winapi.WM_LBUTTONUP {
+        let .Some(from) = a.from else { return true }
+        a.from = .None
+        let area = core.dragged(from, point(msg.lparam), false, a.frozen.area())
+        if area.w >= LEAST && area.h >= LEAST { a.take(area) } else { a.stop_choosing() }
+    } else if kind == winapi.WM_RBUTTONDOWN || kind == winapi.WM_CHAR && msg.wparam == 27 {
+        a.stop_choosing()
+    } else if kind == winapi.WM_CHAR && msg.wparam == 13 {
+        // Enter takes everything.
+        a.take(a.frozen.area())
+    } else {
+        return false
+    }
+    true
+}
+
+/// Cuts `area` out, copies it, and shows the preview.
+fn App.take(mut a: App, area: core.Area) needs { Desktop } {
+    let px = a.frozen.read(area)
+    a.stop_choosing()
+    let w = area.w.to_u64()
+    let h = area.h.to_u64()
+    let _ = winapi.copy_pixels(a.overlay, px, w, h)
+    a.small = winapi.Picture.new(area.w.to_i32(), area.h.to_i32())
+    if a.small.dc == 0 { return }
+    a.small.write(a.small.area(), px)
+    a.shot = .Some(Shot { px, w, h })
+    let dpi = winapi.User.dpi_for_window(a.preview)
+    let wide = std.num.min(draw.px(PREVIEW_WIDTH, dpi), w.to_i32())
+    let tall = std.num.clamp((h.to_i64() * wide.to_i64() / w.to_i64()).to_i32(), 24, draw.px(PREVIEW_WIDTH, dpi))
+    let gap = draw.px(16, dpi)
+    // The main screen's size, less the taskbar when it is at the bottom.
+    let right = winapi.User.system_metric(0) - gap
+    let bottom = winapi.User.system_metric(1) - gap
+    if winapi.taskbar_slot() is .Some(slot) {
+        if slot.top > bottom / 2 { bottom = slot.top - gap }
+    }
+    let _ = winapi.User.set_window_pos(a.preview, winapi.TOPMOST, right - wide, bottom - tall, wide, tall, winapi.SHOW_QUIETLY)
+    a.draw_preview()
+    let _ = winapi.User.set_timer(a.preview, PREVIEW_TIMER, PREVIEW_MS, 0, 500)
+}
+
+fn App.draw_preview(a: App) needs { Desktop } {
+    if a.shot is .None || a.small.dc == 0 { return }
+    let room = winapi.Rect {}
+    let _ = winapi.User.get_client_rect(a.preview, mut room)
+    winapi.present(a.preview, 0, [winapi.Stamp { dc: a.small.dc, from: rect(a.small.area()), to: room }], [])
+}
+
+/// Hides the preview and forgets the shot. It stays on the clipboard.
+fn App.drop_preview(mut a: App) needs { Desktop } {
+    if a.shot is .None { return }
+    let _ = winapi.User.kill_timer(a.preview, PREVIEW_TIMER)
+    let _ = winapi.User.show_window(a.preview, 0)
+    a.shot = .None
+    a.small.close()
+}
+
+fn App.on_preview(mut a: App, kind: u32, msg: winapi.Msg) -> bool needs { Desktop } {
+    if kind == winapi.RELAY + winapi.WM_PAINT {
+        a.draw_preview()
+    } else if kind == winapi.WM_LBUTTONUP {
+        a.open_editor()
+    } else if kind == winapi.WM_RBUTTONUP || kind == winapi.RELAY + winapi.WM_CLOSE {
+        a.drop_preview()
+    } else {
+        return false
+    }
+    true
+}
+
+fn App.open_editor(mut a: App) needs { Desktop } {
+    let .Some(s) = a.shot else { return }
+    let dpi = winapi.User.dpi_for_window(a.editor)
+    let work = Editor.open(s.px.clone(), s.w, s.h, dpi)
+    let need_w = std.num.max(s.w.to_i32(), draw.px(LEAST_WIDTH, dpi)) + draw.px(40, dpi)
+    let need_h = s.h.to_i32() + draw.px(BAR + 80, dpi)
+    // The editor shows the preview's picture, and draws in it. This ends earlier work in the editor.
+    a.canvas.close()
+    a.canvas = a.small
+    a.small = winapi.Picture.none()
+    let _ = winapi.User.kill_timer(a.preview, PREVIEW_TIMER)
+    let _ = winapi.User.show_window(a.preview, 0)
+    a.shot = .None
+    a.work = .Some(work)
+    let screen_w = winapi.User.system_metric(0)
+    let screen_h = winapi.User.system_metric(1)
+    let w = std.num.min(need_w, screen_w * 9 / 10)
+    let h = std.num.min(std.num.max(need_h, draw.px(240, dpi)), screen_h * 85 / 100)
+    let _ = winapi.User.set_title(a.editor, winapi.wide(NAME))
+    // HWND_TOP
+    let _ = winapi.User.set_window_pos(a.editor, 0, (screen_w - w) / 2, (screen_h - h) / 2, w, h, winapi.SHOW_QUIETLY)
+    let _ = winapi.User.set_foreground(a.editor)
+    a.draw_editor()
+}
+
+fn App.close_editor(mut a: App) needs { Desktop } {
+    let _ = winapi.User.show_window(a.editor, 0)
+    a.work = .None
+    a.canvas.close()
+}
+
+fn App.draw_editor(a: App) needs { Desktop } {
+    let .Some(e) = a.work else { return }
+    let room = winapi.Rect {}
+    let _ = winapi.User.get_client_rect(a.editor, mut room)
+    let dpi = winapi.User.dpi_for_window(a.editor)
+    let crop = e.edit.now.crop
+    let p = place(crop, room.right, room.bottom, draw.px(BAR, dpi))
+    let to = winapi.Rect { left: p.x, top: p.y, right: p.x + (crop.w.to_f32() * p.scale).to_i32(), bottom: p.y + (crop.h.to_f32() * p.scale).to_i32() }
+    let shapes = e.bar(room.right, dpi)
+    if e.cropping is .Some(c) {
+        if !c.is_empty() {
+            let x = p.x + ((c.x - crop.x).to_f32() * p.scale).to_i32()
+            let y = p.y + ((c.y - crop.y).to_f32() * p.scale).to_i32()
+            outline(mut shapes, x, y, (c.w.to_f32() * p.scale).to_i32(), (c.h.to_f32() * p.scale).to_i32(), COLORS[0])
+        }
+    }
+    winapi.present(a.editor, 0x161616, [winapi.Stamp { dc: a.canvas.dc, from: rect(crop), to }], shapes)
+}
+
+/// Paints `dirty` again, with the letters that are new in it, and shows it.
+fn App.refresh(mut a: App, move work: Editor, dirty: core.Area) needs { Desktop } {
+    let e = move work
+    let area = dirty
+    if e.words() is .Some((text, size)) { area = both(area, e.set_letters(winapi.letters(text, size))) }
+    let area = area.within(a.canvas.area())
+    if !area.is_empty() { a.canvas.write(area, core.painted(e.px, e.edit.shape, e.edit.now.marks, area)) }
+    a.work = .Some(move e)
+    a.draw_editor()
+}
+
+fn App.on_editor(mut a: App, kind: u32, msg: winapi.Msg) -> bool needs { Desktop } {
+    if a.work is .None { return false }
+    if kind == winapi.RELAY + winapi.WM_PAINT {
+        a.draw_editor()
+        return true
+    }
+    if kind == winapi.RELAY + winapi.WM_CLOSE {
+        a.close_editor()
+        return true
+    }
+    let is_mouse = kind == winapi.WM_LBUTTONDOWN || kind == winapi.WM_MOUSEMOVE || kind == winapi.WM_LBUTTONUP
+    if !is_mouse && kind != winapi.WM_CHAR { return false }
+    // Moves without a button would only cost time. MK_LBUTTON is 1.
+    if kind == winapi.WM_MOUSEMOVE && msg.wparam & 1 == 0 { return true }
+    if kind == winapi.WM_CHAR {
+        a.on_key(msg.wparam.to_u16())
+        return true
+    }
+    let (x, y) = winapi.mouse_at(msg.lparam)
+    let dpi = winapi.User.dpi_for_window(a.editor)
+    if kind == winapi.WM_LBUTTONDOWN && y < draw.px(BAR, dpi) {
+        if button_at(x * 96 / dpi.to_i32(), y * 96 / dpi.to_i32()) is .Some(button) { a.push(button) }
+        return true
+    }
+    let room = winapi.Rect {}
+    let _ = winapi.User.get_client_rect(a.editor, mut room)
+    let .Some(e) = std.mem.take(mut a.work) else { return true }
+    let crop = e.edit.now.crop
+    let at = place(crop, room.right, room.bottom, draw.px(BAR, dpi)).pixel(crop, x, y)
+    let dirty = if kind == winapi.WM_LBUTTONDOWN {
+        // So a drag that leaves the window still ends here.
+        let _ = winapi.User.set_capture(a.editor)
+        e.press(at)
+    } else if kind == winapi.WM_MOUSEMOVE {
+        e.drag(at)
+    } else {
+        let _ = winapi.User.release_capture()
+        e.release()
+    }
+    a.refresh(move e, dirty)
+    true
+}
+
+fn App.on_key(mut a: App, unit: u16) needs { Desktop } {
+    // Ctrl+C, Ctrl+S and Ctrl+Z arrive as these characters.
+    if unit == 3 { a.push(.Copy); return }
+    if unit == 19 { a.push(.Save); return }
+    if unit == 26 { a.push(.Undo); return }
+    let .Some(e) = std.mem.take(mut a.work) else { return }
+    if unit == 27 && !e.typing {
+        a.close_editor()
+        return
+    }
+    if unit == 27 || unit == 13 { e.finish_text() } else { let _ = e.typed(unit) }
+    a.refresh(move e, NOTHING)
+}
+
+fn App.push(mut a: App, button: Button) needs { Desktop } {
+    let .Some(e) = std.mem.take(mut a.work) else { return }
+    let dirty = NOTHING
+    match button {
+        .Tool { tool } => {
+            e.finish_text()
+            e.tool = tool
+        }
+        .Color { index } => { e.color = index }
+        .Undo => { dirty = e.undo() }
+        .Copy => {
+            e.finish_text()
+            let done = e.edit.finished(e.px)
+            // The work is done, unless another program holds the clipboard.
+            if winapi.copy_pixels(a.editor, done.px, done.shape.w, done.shape.h) {
+                a.close_editor()
+                return
+            }
+            let _ = winapi.User.set_title(a.editor, winapi.wide("$NAME - the clipboard is busy, try again"))
+        }
+        .Save => {
+            e.finish_text()
+            let done = e.edit.finished(e.px)
+            let name = save(core.png(done.px, done.shape, done.shape.area(), false, 1))
+            let _ = winapi.User.set_title(a.editor, winapi.wide(if name == "" { "$NAME - could not save" } else { "$NAME - saved $name" }))
+        }
+    }
+    a.refresh(move e, dirty)
+}
+
+/// Saves into the Screenshots folder and returns the file's path, or "" when that fails.
+fn save(png: [u8]) -> str needs { winapi.Kernel, winapi.Folders, std.Unsafe, std.sys.Fs } {
+    let pictures = winapi.pictures_folder()
+    if pictures == "" { return "" }
+    let folder = "$pictures\\Screenshots"
+    // It usually exists already.
+    std.sys.Fs.create_dir(folder) ?? ()
+    let name = core.file_name("Screenshot {date} {time}", winapi.now(), 0, 0, "")
+    for n in 1..100 {
+        let path = "$folder\\${core.numbered(name, n, "png")}"
+        if std.sys.Fs.exists(path) ?? true { continue }
+        let saved = try std.sys.Fs.write_atomic(path, png)
+        return if saved is .Ok(_) { path } else { "" }
+    }
+    ""
+}
+
+fn App.menu(mut a: App) needs { Desktop } {
+    let starts = winapi.starts_with_windows(NAME)
+    match winapi.choose(a.overlay, [winapi.MenuItem { label: "Take a screenshot (Ctrl+Alt+S)" }, winapi.MenuItem { label: "Start with Windows", checked: starts }, winapi.MenuItem { label: "Quit" }]) {
+        1 => a.begin()
+        2 => winapi.set_starts_with_windows(NAME, !starts)
+        3 => winapi.User.post_quit(0)
+        _ => {}
+    }
+}
+
+fn App.show_icon(a: App, action: u32) needs { winapi.Shell } {
+    let _ = winapi.Shell.notify_icon(action, winapi.tray_data(a.overlay, a.icon, "$NAME: Ctrl+Alt+S"))
+}

@@ -1,0 +1,16 @@
+/// Bloodsnip: a screenshot tool in the tray.
+Package {
+    name: "snip"
+    version: "0.1.0"
+    entry: "snip.main"
+    caps: [.Fs]
+    deps: [
+        Dep { name: "core" }
+        Dep { name: "draw" }
+        Dep { name: "winapi", allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: []
+        windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
+}

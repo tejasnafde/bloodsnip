@@ -1,0 +1,161 @@
+/// Pictures in memory that both GDI and Blood can draw in, the screen, and the clipboard.
+namespace winapi
+
+/// 32-bit pixels, top row first. `dc` is for GDI and `bits` is the address of the pixels.
+@derive(Copy)
+pub struct Picture { pub dc: u64 = 0, priv bitmap: u64 = 0, priv first: u64 = 0, priv bits: u64 = 0, pub w: i32 = 0, pub h: i32 = 0 }
+
+pub fn Picture.none() -> Picture { Picture {} }
+
+/// A black picture. Its `dc` is 0 when there is no memory for it.
+pub fn Picture.new(w: i32, h: i32) -> Picture needs { Gdi } {
+    if w <= 0 || h <= 0 { return Picture {} }
+    let dc = Gdi.create_compatible_dc(0)
+    let bits: u64 = 0
+    let bitmap = Gdi.create_dib(dc, BitmapHeader { width: w, height: -h }, 0, mut bits, 0, 0)
+    if bitmap == 0 {
+        let _ = Gdi.delete_dc(dc)
+        return Picture {}
+    }
+    Picture { dc, bitmap, first: Gdi.select(dc, bitmap), bits, w, h }
+}
+
+pub fn Picture.close(mut p: Picture) needs { Gdi } {
+    if p.dc == 0 { return }
+    let _ = Gdi.select(p.dc, p.first)
+    let _ = Gdi.delete_object(p.bitmap)
+    let _ = Gdi.delete_dc(p.dc)
+    p = Picture {}
+}
+
+pub fn Picture.area(p: Picture) -> core.Area { core.Area { x: 0, y: 0, w: p.w.to_i64(), h: p.h.to_i64() } }
+
+/// The pixels of the part of `wanted` that lies inside, as `0xFFRRGGBB`.
+pub fn Picture.read(p: Picture, wanted: core.Area) -> Vec<u32> needs { Gdi, std.Unsafe } {
+    // GDI may still be drawing.
+    let _ = Gdi.flush()
+    let a = wanted.within(p.area())
+    let from = std.ffi.Ptr.from_raw<u32>(p.bits)
+    let out: Vec<u32> = Vec.with_capacity((a.w * a.h).to_u64())
+    for y in a.y..a.bottom() {
+        let row = (y * p.w.to_i64()).to_u64()
+        for x in a.x.to_u64()..a.right().to_u64() { out.push(from.read_at(row + x) | 0xFF000000) }
+    }
+    out
+}
+
+/// Puts `pixels`, line by line, at `a`, which must lie inside.
+pub fn Picture.write(p: Picture, a: core.Area, pixels: [u32]) needs { Gdi, std.Unsafe } requires a.within(p.area()) == a && pixels.len() == (a.w * a.h).to_u64() {
+    let _ = Gdi.flush()
+    let to = std.ffi.MutPtr.from_raw<u32>(p.bits)
+    let i: u64 = 0
+    for y in a.y..a.bottom() {
+        let row = (y * p.w.to_i64()).to_u64()
+        for x in a.x.to_u64()..a.right().to_u64() {
+            to.write_at(row + x, pixels[i])
+            i += 1
+        }
+    }
+}
+
+/// A copy at 40% brightness.
+pub fn Picture.dimmed(p: Picture) -> Picture needs { Gdi, std.Unsafe } {
+    let out = Picture.new(p.w, p.h)
+    if out.dc == 0 { return out }
+    let _ = Gdi.flush()
+    let from = std.ffi.Ptr.from_raw<u32>(p.bits)
+    let to = std.ffi.MutPtr.from_raw<u32>(out.bits)
+    for i in 0..p.w.to_u64() * p.h.to_u64() {
+        let c = from.read_at(i)
+        to.write_at(i, ((c & 0xFF00FF) * 102 >> 8) & 0xFF00FF | ((c & 0x00FF00) * 102 >> 8) & 0x00FF00)
+    }
+    out
+}
+
+/// Where all screens together are. The main screen starts at 0, so others can be at negative places.
+pub fn all_screens() -> Rect needs { User } {
+    let x = User.system_metric(76)
+    let y = User.system_metric(77)
+    Rect { left: x, top: y, right: x + User.system_metric(78), bottom: y + User.system_metric(79) }
+}
+
+/// What the screens show now.
+pub fn capture(area: Rect) -> Picture needs { User, Gdi } {
+    let p = Picture.new(area.right - area.left, area.bottom - area.top)
+    if p.dc == 0 { return p }
+    let screen = User.get_dc(0)
+    // SRCCOPY | CAPTUREBLT, which includes layered windows.
+    let _ = Gdi.bit_blt(p.dc, 0, 0, p.w, p.h, screen, area.left, area.top, 0x40CC0020)
+    let _ = User.release_dc(0, screen)
+    p
+}
+
+/// Puts `w * h` pixels on the clipboard. False when another program holds it.
+pub fn copy_pixels(hwnd: u64, pixels: [u32], w: u64, h: u64) -> bool needs { Kernel, User, std.Unsafe } requires pixels.len() == w * h {
+    // GMEM_MOVEABLE, which the clipboard asks for.
+    let memory = Kernel.global_alloc(2, 40 + w * h * 4)
+    if memory == 0 { return false }
+    let at = Kernel.global_lock(memory)
+    // Some programs only read pictures whose first row is the bottom one.
+    std.ffi.MutPtr.from_raw<BitmapHeader>(at).write(BitmapHeader { width: w.to_i32(), height: h.to_i32() })
+    let to = std.ffi.MutPtr.from_raw<u32>(at + 40)
+    for y in 0..h {
+        let from = (h - 1 - y) * w
+        for x in 0..w { to.write_at(y * w + x, pixels[from + x]) }
+    }
+    let _ = Kernel.global_unlock(memory)
+    if User.open_clipboard(hwnd) == 0 {
+        let _ = Kernel.global_free(memory)
+        return false
+    }
+    let _ = User.empty_clipboard()
+    // CF_DIB. From here on the memory belongs to Windows.
+    let ok = User.set_clipboard(8, memory) != 0
+    if !ok { let _ = Kernel.global_free(memory) }
+    let _ = User.close_clipboard()
+    ok
+}
+
+/// `text` as coverage, `size` pixels tall, for `core` to colour.
+pub fn letters(text: str, size: i32) -> core.Letters needs { Gdi, std.Unsafe } {
+    let units = std.utf16.utf8_to_utf16(text)
+    let probe = Gdi.create_compatible_dc(0)
+    let pen = Pen { dc: probe }
+    pen.use_font(size, false)
+    let room = Point {}
+    let _ = Gdi.text_size(probe, units, units.len().to_i32(), mut room)
+    pen.drop_font()
+    let _ = Gdi.delete_dc(probe)
+    let p = Picture.new(room.x, room.y)
+    if p.dc == 0 { return core.Letters { w: 0, h: 0, cover: [] } }
+    let _ = Gdi.set_bk_mode(p.dc, 1)
+    let pen = Pen { dc: p.dc }
+    pen.use_font(size, false)
+    pen.write(0, 0, p.w, p.h, 0xFFFFFF, false, units)
+    pen.drop_font()
+    // White on black, so any colour channel is the coverage.
+    let cover: Vec<u8> = []
+    for c in p.read(p.area()) { cover.push((c & 0xFF).to_u8()) }
+    p.close()
+    core.Letters { w: room.x.to_u64(), h: room.y.to_u64(), cover: move cover }
+}
+
+/// The user's Pictures folder, also when it was moved, or "".
+pub fn pictures_folder() -> str needs { Kernel, Folders, std.Unsafe } {
+    // FOLDERID_Pictures
+    let id = Guid { a: 0x33E28130, b: 0x4E1E, c: 0x4676, d: [0x83, 0x5A, 0x98, 0x39, 0x5C, 0x3B, 0xC3, 0xBB] }
+    let path: u64 = 0
+    if Folders.known(id, 0, 0, mut path) != 0 { return "" }
+    let from = std.ffi.Ptr.from_raw<u16>(path)
+    let units: Vec<u16> = []
+    for i in 0..std.num.max(Kernel.wide_length(path), 0).to_u64() { units.push(from.read_at(i)) }
+    Folders.free(path)
+    std.utf16.utf16_to_utf8_lossy(units)
+}
+
+pub fn now() -> core.Moment needs { Kernel } {
+    // `SYSTEMTIME`: year, month, day of the week, day, hour, minute, second, milliseconds.
+    let t = Vec.filled<u16>(8, 0)
+    Kernel.local_time(mut t)
+    core.Moment { year: t[0].to_u64(), month: t[1].to_u64(), day: t[3].to_u64(), hour: t[4].to_u64(), minute: t[5].to_u64(), second: t[6].to_u64() }
+}

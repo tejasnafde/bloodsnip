@@ -1,0 +1,185 @@
+/// What was done to a picture, and the way back. The pixels of the original stay with the caller.
+namespace core
+
+/// Around the picture: space in pixels, and two colors that run into each other from corner to corner.
+@derive(Copy, Eq, Show)
+pub struct Backdrop { pub pad: i64, pub radius: f32, pub from: u32, pub to: u32 }
+
+/// Everything a change can touch. Undo keeps whole states: marks are small, and nothing can be forgotten.
+@derive(Eq)
+pub struct State { pub marks: Vec<Mark>, pub crop: Area, pub backdrop: Option<Backdrop>, pub half: bool
+    /// Quarters by which the original was turned clockwise.
+    pub turns: u64
+    /// Which of the caller's originals this is about. Adding a capture makes a new one.
+    pub base: u64 }
+
+pub struct Edit {
+    pub shape: Shape
+    /// Whether parts of the original are see-through, as the corners of a window are.
+    pub clear: bool
+    pub now: State, pub past: Vec<State>, pub future: Vec<State>
+    /// The chosen mark, if any.
+    pub chosen: Option<u64>
+}
+
+/// Whether any pixel is see-through.
+pub fn is_clear(px: [u32], s: Shape) -> bool {
+    for y in 0..s.h { for p in px[y * s.row..y * s.row + s.w] { if p >> 24 != 255 { return true } } }
+    false
+}
+
+pub fn Edit.open(px: [u32], shape: Shape) -> Edit { Edit.of(shape, is_clear(px, shape)) }
+pub fn Edit.of(shape: Shape, clear: bool) -> Edit {
+    Edit { shape, clear, now: State { marks: [], crop: shape.area(), backdrop: .None, half: false, turns: 0, base: 0 }, past: [], future: [], chosen: .None }
+}
+
+/// Call before a change, so that undo leads back to here.
+pub fn Edit.remember(mut e: Edit) {
+    e.past.push(e.now.clone())
+    e.future.clear()
+}
+
+/// Forgets the last `remember` if nothing came of it.
+pub fn Edit.settle(mut e: Edit) -> bool {
+    let n = e.past.len()
+    if n > 0 && e.past[n - 1] == e.now { e.past.truncate(n - 1); return false }
+    true
+}
+
+priv fn step(mut e: Edit, back: bool) -> bool {
+    let next = if back { e.past.pop() catch { std.NotFound {} => { return false } } } else { e.future.pop() catch { std.NotFound {} => { return false } } }
+    let old = std.mem.replace(mut e.now, move next)
+    if back { e.future.push(move old) } else { e.past.push(move old) }
+    e.chosen = .None
+    if (e.now.turns + turns_of(if back { e.future } else { e.past })) % 2 == 1 { e.shape = Shape { w: e.shape.h, h: e.shape.w, row: e.shape.h } }
+    true
+}
+priv fn turns_of(states: [State]) -> u64 { states[states.len() - 1].turns }
+
+/// Turns everything clockwise by a quarter. The caller turns the pixels and sets how their lines lie.
+pub fn Edit.turn(mut e: Edit) {
+    let h = e.shape.h
+    let marks: Vec<Mark> = []
+    for m in e.now.marks { marks.push(m.turned(h.to_f32())) }
+    e.now.marks = move marks
+    e.now.crop = e.now.crop.turned(h.to_i64())
+    e.now.turns = (e.now.turns + 1) % 4
+    e.shape = Shape { w: h, h: e.shape.w, row: h }
+}
+pub fn Edit.undo(mut e: Edit) -> bool { step(mut e, true) }
+pub fn Edit.redo(mut e: Edit) -> bool { step(mut e, false) }
+
+/// The topmost mark at `p`.
+pub fn Edit.mark_at(e: Edit, p: Pt, slack: f32) -> Option<u64> {
+    let i = e.now.marks.len()
+    while i > 0 { i -= 1; if e.now.marks[i].hit(p, slack) { return .Some(i) } }
+    .None
+}
+
+/// The number the next step gets: one more than the last one drawn.
+pub fn Edit.next_step(e: Edit) -> u32 {
+    let last: u32 = 0
+    for m in e.now.marks { if m.kind is .Step { last = m.number } }
+    if last >= 9999 { 1 } else { last + 1 }
+}
+
+/// Where the screen has to be drawn again when a mark comes or goes. A spotlight reaches everything.
+/// What shows something of what lies below it has to follow: a lens, and above a picture also a blur.
+pub fn Edit.touched(e: Edit, m: Mark) -> Area {
+    if m.kind is .Spotlight { return e.shape.area() }
+    e.followed(m).within(e.shape.area())
+}
+pub fn Edit.followed(e: Edit, m: Mark) -> Area {
+    let a = m.reach()
+    let image = m.kind is .Picture
+    if !image && !m.kind.is_effect() { return a }
+    for o in e.now.marks { if o.kind is .Detail || image && o.kind.is_effect() {
+        let r = o.reach()
+        let x = low(a.x, r.x)
+        let y = low(a.y, r.y)
+        a = Area { x, y, w: high(a.right(), r.right()) - x, h: high(a.bottom(), r.bottom()) - y }
+    } }
+    a
+}
+
+pub fn halved_shape(s: Shape) -> Shape { let w = std.num.max<u64>(1, s.w / 2); Shape { w, h: std.num.max<u64>(1, s.h / 2), row: w } }
+
+pub fn halved_into(px: [u32], s: Shape, mut out: [u32]) {
+    let to = halved_shape(s)
+    for y in 0..to.h { for x in 0..to.w {
+        let r: u32 = 0
+        let g: u32 = 0
+        let b: u32 = 0
+        let o: u32 = 0
+        for k in 0u64..4 {
+            let sx = std.num.min<u64>(s.w - 1, 2 * x + k % 2)
+            let sy = std.num.min<u64>(s.h - 1, 2 * y + k / 2)
+            let p = px[sy * s.row + sx]
+            r += (p >> 16) & 255
+            g += (p >> 8) & 255
+            b += p & 255
+            o += p >> 24
+        }
+        out[y * to.w + x] = ((o + 2) / 4) << 24 | ((r + 2) / 4) << 16 | ((g + 2) / 4) << 8 | (b + 2) / 4
+    } }
+}
+
+pub fn ground_shape(s: Shape, b: Backdrop) -> Shape { framed_shape(s, b.pad.to_u64()) }
+
+/// A picture with rounded corners and a shadow on a colored ground. `room` has to be zero.
+pub fn on_ground_into(px: [u32], s: Shape, b: Backdrop, mut room: [u32], mut out: [u32]) {
+    let pad = b.pad.to_u64()
+    let to = ground_shape(s, b)
+    let end = Pt { x: s.w.to_f32(), y: s.h.to_f32() }
+    let zero = Pt { x: 0.0, y: 0.0 }
+    let f = soft_of(to.w, to.h)
+    let drop = pad / 4
+    for y in 0..f.h { for x in 0..f.w {
+        // The shadow comes from the picture's shape alone.
+        let d = to_box(Pt { x: (x * 4).to_f32() + 0.5 - pad.to_f32(), y: (y * 4).to_f32() + 0.5 - (pad + drop).to_f32() }, zero, end, b.radius)
+        room[y * f.w + x] = std.num.min<u32>(255, cover_at(d)) << 8
+    } }
+    if pad > 0 { soften_shape(f, pad, mut room) }
+    let near = b.radius + 1.0
+    for y in 0..to.h { for x in 0..to.w {
+        let ground = 0xff00_0000 | mix(b.from, b.to, ((x + y) * 256 / (to.w + to.h)).to_u32())
+        let c: u32 = 0
+        let p: u32 = 0
+        if x >= pad && y >= pad && x < pad + s.w && y < pad + s.h {
+            let fx = (x - pad).to_f32()
+            let fy = (y - pad).to_f32()
+            let edge = fx < near || fy < near || fx > end.x - near - 1.0 || fy > end.y - near - 1.0
+            c = if edge { cover_at(to_box(Pt { x: fx + 0.5, y: fy + 0.5 }, zero, end, b.radius)) } else { 256 }
+            p = px[(y - pad) * s.row + x - pad]
+            if c == 256 && p >> 24 == 255 { out[y * to.w + x] = p; continue }
+        }
+        let dark = soft_at(f, room, x, y) * 45 / 100
+        // Cut to the round corner first, then laid on the ground.
+        // The ground is opaque, so what lies on it is as well. Rounding would lose a step.
+        out[y * to.w + x] = 0xff00_0000 | over(mix(ground, 0, dark), blend(0, p, c))
+    } }
+}
+
+/// The finished picture, as it is copied and saved, in memory of its own.
+pub fn Edit.finished(e: Edit, px: [u32]) -> Framed {
+    let crop = e.now.crop.within(e.shape.area())
+    let w = crop.w.to_u64()
+    let f = Framed { px: painted(px, e.shape, e.now.marks, crop), shape: Shape { w, h: crop.h.to_u64(), row: w } }
+    if e.now.backdrop is .Some(b) {
+        let to = ground_shape(f.shape, b)
+        let room: Vec<u32> = Vec.filled(soft_room(to.w, to.h), 0)
+        let out: Vec<u32> = Vec.filled(to.w * to.h, 0)
+        on_ground_into(f.px, f.shape, b, mut room, mut out)
+        f = Framed { px: move out, shape: to }
+    }
+    if e.now.half {
+        let to = halved_shape(f.shape)
+        let out: Vec<u32> = Vec.filled(to.w * to.h, 0)
+        halved_into(f.px, f.shape, mut out)
+        f = Framed { px: move out, shape: to }
+    }
+    f
+}
+
+/// Whether the finished picture needs to say how see-through it is.
+pub fn Edit.needs_alpha(e: Edit) -> bool { e.clear && e.now.backdrop is .None }

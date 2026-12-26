@@ -1,0 +1,91 @@
+/// The shadow under a captured window. Pixels come in premultiplied, as macOS hands them over, and
+/// leave straight, as PNG wants them.
+namespace core
+
+pub struct Framed { pub px: Vec<u32>, pub shape: Shape }
+
+/// One pass of a box blur over `n` values that lie `step` apart, from place `at` to place `to` of `m`.
+priv fn blur_line(mut m: [u32], at: u64, to: u64, step: u64, n: u64, reach: u64) {
+    let wide = (2 * reach + 1).to_u32()
+    let sum: u32 = 0
+    for i in 0..std.num.min<u64>(reach, n) { sum += m[at + i * step] }
+    for i in 0..n {
+        if i + reach < n { sum += m[at + (i + reach) * step] }
+        m[to + i * step] = sum / wide
+        if i >= reach { sum -= m[at + (i - reach) * step] }
+    }
+}
+
+@inline
+priv fn part(v: u32, a: u32) -> u32 { std.num.min<u32>(255, (v * 255 + a / 2) / a) }
+
+@inline
+priv fn straight(p: u32) -> u32 {
+    let a = p >> 24
+    if a == 255 { return p }
+    if a == 0 { return 0 }
+    (a << 24) | (part((p >> 16) & 255, a) << 16) | (part((p >> 8) & 255, a) << 8) | part(p & 255, a)
+}
+
+/// The blurred shape of a shadow, at a quarter of the resolution, because it is soft anyway.
+@derive(Copy)
+priv struct Soft { w: u64, h: u64 }
+priv fn soft_of(w: u64, h: u64) -> Soft { Soft { w: w / 4 + 2, h: h / 4 + 2 } }
+
+/// How many numbers `framed_into` and `on_ground_into` work in for a result of `w` by `h`.
+pub fn soft_room(w: u64, h: u64) -> u64 { let f = soft_of(w, h); 2 * f.w * f.h }
+
+/// Blurs the first half of `m`, using the second meanwhile.
+priv fn soften_shape(f: Soft, reach: u64, mut m: [u32]) {
+    let r = std.num.max<u64>(1, reach / 16)
+    let half = f.w * f.h
+    for _pass in 0..3 {
+        for y in 0..f.h { blur_line(mut m, y * f.w, half + y * f.w, 1, f.w, r) }
+        for x in 0..f.w { blur_line(mut m, half + x, x, f.w, f.h, r) }
+    }
+}
+
+/// How dark the shadow is at a pixel, 0 to 255 before it is weakened.
+@inline
+priv fn soft_at(f: Soft, a: [u32], x: u64, y: u64) -> u32 {
+    let at = (y / 4) * f.w + x / 4
+    let fx = (x % 4).to_u32()
+    let fy = (y % 4).to_u32()
+    ((a[at] * (4 - fx) + a[at + 1] * fx) * (4 - fy) + (a[at + f.w] * (4 - fx) + a[at + f.w + 1] * fx) * fy) >> 12
+}
+
+pub fn framed_shape(s: Shape, reach: u64) -> Shape { Shape { w: s.w + 2 * reach, h: s.h + 2 * reach, row: s.w + 2 * reach } }
+
+/// `px` with straight alpha and, if `reach` is above 0, a soft shadow that ends about `reach` pixels away.
+pub fn framed(px: [u32], s: Shape, reach: u64) -> Framed {
+    let to = framed_shape(s, reach)
+    let out: Vec<u32> = Vec.filled(to.w * to.h, 0)
+    let room: Vec<u32> = Vec.filled(soft_room(to.w, to.h), 0)
+    framed_into(px, s, reach, mut room, mut out)
+    Framed { px: move out, shape: to }
+}
+
+/// The same in memory of the caller. `room` has to be zero.
+pub fn framed_into(px: [u32], s: Shape, reach: u64, mut room: [u32], mut out: [u32]) {
+    let to = framed_shape(s, reach)
+    if reach == 0 {
+        for y in 0..s.h { for x in 0..s.w { out[y * s.w + x] = straight(px[y * s.row + x]) } }
+        return
+    }
+    let drop = reach / 4
+    let f = soft_of(to.w, to.h)
+    for y in 0..f.h { for x in 0..f.w {
+        let fx = x * 4
+        let fy = y * 4
+        if fx >= reach && fx < reach + s.w && fy >= reach + drop && fy < reach + drop + s.h { room[y * f.w + x] = (px[(fy - reach - drop) * s.row + fx - reach] >> 24) << 8 }
+    } }
+    soften_shape(f, reach, mut room)
+    for y in 0..to.h { for x in 0..to.w {
+        let over: u32 = if x >= reach && x < reach + s.w && y >= reach && y < reach + s.h { px[(y - reach) * s.row + x - reach] } else { 0 }
+        let cover = over >> 24
+        if cover == 255 { out[y * to.w + x] = over; continue }
+        let dark = soft_at(f, room, x, y) * 45 / 100
+        // Black lies under the window, so only the alpha grows.
+        out[y * to.w + x] = straight((over & 0xff_ffff) | ((cover + dark * (255 - cover) / 255) << 24))
+    } }
+}

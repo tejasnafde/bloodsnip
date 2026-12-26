@@ -1,0 +1,270 @@
+/// Drawing on a screenshot, without any Windows calls. The marks and undo come from `core`.
+namespace snip
+
+@derive(Copy, Eq, Show)
+pub enum Tool { Move, Arrow, Box, Pen, Text, Blur, Number, Crop }
+
+@derive(Copy, Eq, Show)
+pub enum Button { Tool { tool: Tool }, Color { index: u64 }, Undo, Copy, Save }
+
+pub const COLORS: [u32; 5] = [0xE5484D, 0xF5A524, 0x30A46C, 0x3E63DD, 0x111111]
+/// The height of the bar with the buttons, at 96 DPI.
+pub const BAR: i32 = 44
+/// The width that shows every button, at 96 DPI.
+pub const LEAST_WIDTH: i32 = 724
+
+const BACK: u32 = 0x202020
+const WHITE: u32 = 0xF2F2F2
+const GREY: u32 = 0x4A4A4A
+
+pub struct Editor {
+    pub px: Vec<u32>
+    pub edit: core.Edit
+    pub tool: Tool = .Arrow
+    pub color: u64 = 0
+    /// One pixel at 96 DPI, in pixels of the picture.
+    priv unit: f32
+    /// Where the drag that goes on now last was.
+    priv last: Option<core.Pt> = .None
+    /// Whether the newest mark is text that still grows.
+    pub typing: bool = false
+    /// What a drag with the crop tool covers.
+    pub cropping: Option<core.Area> = .None
+}
+
+pub fn Editor.open(move px: Vec<u32>, w: u64, h: u64, dpi: u32) -> Editor requires px.len() == w * h {
+    let edit = core.Edit.of(core.Shape { w, h, row: w }, false)
+    Editor { px, edit, unit: dpi.to_f32() / 96.0 }
+}
+
+/// The smallest area with both in it.
+fn both(a: core.Area, b: core.Area) -> core.Area {
+    if a.is_empty() { return b }
+    if b.is_empty() { return a }
+    let x = std.num.min(a.x, b.x)
+    let y = std.num.min(a.y, b.y)
+    core.Area { x, y, w: std.num.max(a.right(), b.right()) - x, h: std.num.max(a.bottom(), b.bottom()) - y }
+}
+
+const NOTHING: core.Area = core.Area { x: 0, y: 0, w: 0, h: 0 }
+
+fn whole(p: core.Pt) -> core.Point { core.Point { x: p.x.floor().to_i64(), y: p.y.floor().to_i64() } }
+
+/// Starts a drag at `p`, in pixels of the picture. Like the other steps, it returns the area that
+/// has to be painted again.
+pub fn Editor.press(mut e: Editor, p: core.Pt) -> core.Area {
+    e.finish_text()
+    e.last = .Some(p)
+    let color = COLORS[e.color]
+    let (kind, size) = match e.tool {
+        .Move => {
+            e.edit.chosen = e.edit.mark_at(p, 6.0 * e.unit)
+            e.edit.remember()
+            return NOTHING
+        }
+        .Crop => {
+            e.cropping = .Some(NOTHING)
+            return NOTHING
+        }
+        .Arrow => (core.Kind.Arrow, 4.0 * e.unit)
+        .Box => (core.Kind.Box, 3.0 * e.unit)
+        .Pen => (core.Kind.Pen, 4.0 * e.unit)
+        .Text => (core.Kind.Text, 22.0 * e.unit)
+        .Blur => (core.Kind.Blur, 10.0 * e.unit)
+        .Number => (core.Kind.Step, 14.0 * e.unit)
+    }
+    let number = e.edit.next_step()
+    e.edit.remember()
+    let m = core.Mark.new(kind, p, color, size)
+    if e.tool == .Number {
+        m.number = number
+        m.text = "$number"
+    }
+    e.typing = e.tool == .Text
+    e.edit.now.marks.push(move m)
+    e.newest()
+}
+
+fn Editor.newest(e: Editor) -> core.Area {
+    let n = e.edit.now.marks.len()
+    if n == 0 { NOTHING } else { e.edit.touched(e.edit.now.marks[n - 1]) }
+}
+
+pub fn Editor.drag(mut e: Editor, p: core.Pt) -> core.Area {
+    let .Some(last) = e.last else { return NOTHING }
+    let n = e.edit.now.marks.len()
+    if e.tool == .Crop {
+        // The first corner is where the drag began, so `last` stays.
+        e.cropping = .Some(core.dragged(whole(last), whole(p).kept_in(e.edit.now.crop), false, e.edit.now.crop))
+        return NOTHING
+    }
+    e.last = .Some(p)
+    if e.tool == .Move {
+        let .Some(i) = e.edit.chosen else { return NOTHING }
+        let before = e.edit.touched(e.edit.now.marks[i])
+        e.edit.now.marks[i] = e.edit.now.marks[i].shifted(p.x - last.x, p.y - last.y)
+        return both(before, e.edit.touched(e.edit.now.marks[i]))
+    }
+    if n == 0 || e.tool == .Text || e.tool == .Number { return NOTHING }
+    let before = e.newest()
+    if e.tool == .Pen { e.edit.now.marks[n - 1].path.push(p) }
+    e.edit.now.marks[n - 1].b = p
+    both(before, e.newest())
+}
+
+pub fn Editor.release(mut e: Editor) -> core.Area {
+    let .Some(_) = e.last else { return NOTHING }
+    e.last = .None
+    let all = e.edit.shape.area()
+    if e.tool == .Move {
+        e.edit.chosen = .None
+        let _ = e.edit.settle()
+        return NOTHING
+    }
+    if e.cropping is .Some(area) {
+        e.cropping = .None
+        // A few pixels are a click that slipped, not a crop.
+        if area.w < 8 || area.h < 8 { return NOTHING }
+        e.edit.remember()
+        e.edit.now.crop = area
+        return all
+    }
+    let n = e.edit.now.marks.len()
+    if n == 0 || e.tool == .Pen || e.tool == .Text || e.tool == .Number { return NOTHING }
+    let m = e.edit.now.marks[n - 1]
+    let dx = m.b.x - m.a.x
+    let dy = m.b.y - m.a.y
+    // A click without a drag leaves nothing behind.
+    if dx * dx + dy * dy < 9.0 { return e.undo() }
+    NOTHING
+}
+
+/// The words whose letters have to be drawn now, and their height.
+pub fn Editor.words(e: Editor) -> Option<(str, i32)> {
+    let n = e.edit.now.marks.len()
+    if n == 0 { return .None }
+    let m = e.edit.now.marks[n - 1]
+    if m.kind is .Text && e.typing { return .Some((m.text.clone(), m.size.to_i32())) }
+    if m.kind is .Step && m.letters.w == 0 { return .Some((m.text.clone(), (m.size * 1.2).to_i32())) }
+    .None
+}
+
+/// Gives the newest mark its letters.
+pub fn Editor.set_letters(mut e: Editor, move letters: core.Letters) -> core.Area {
+    let n = e.edit.now.marks.len()
+    if n == 0 { return NOTHING }
+    let before = e.newest()
+    if e.typing {
+        let a = e.edit.now.marks[n - 1].a
+        e.edit.now.marks[n - 1].b = core.Pt { x: a.x + letters.w.to_f32(), y: a.y + letters.h.to_f32() }
+    }
+    e.edit.now.marks[n - 1].letters = move letters
+    both(before, e.newest())
+}
+
+/// Takes one typed character. Returns whether the words changed.
+pub fn Editor.typed(mut e: Editor, unit: u16) -> bool {
+    let n = e.edit.now.marks.len()
+    if !e.typing || n == 0 { return false }
+    let text = e.edit.now.marks[n - 1].text.clone()
+    if unit == 8 {
+        if text == "" { return false }
+        // The start of the last character, which may take several bytes.
+        let end = text.len() - 1
+        while end > 0 && text.byte(end) & 0xC0 == 0x80 { end -= 1 }
+        e.edit.now.marks[n - 1].text = text[0..end].clone()
+        return true
+    }
+    if unit < 32 || unit == 127 || (unit >= 0xD800 && unit < 0xE000) { return false }
+    e.edit.now.marks[n - 1].text = "$text${std.utf16.utf16_to_utf8_lossy([unit])}"
+    true
+}
+
+/// Ends typing. Text without words disappears.
+pub fn Editor.finish_text(mut e: Editor) {
+    if !e.typing { return }
+    e.typing = false
+    let n = e.edit.now.marks.len()
+    if n > 0 && e.edit.now.marks[n - 1].text == "" { let _ = e.undo() }
+}
+
+pub fn Editor.undo(mut e: Editor) -> core.Area {
+    e.typing = false
+    if e.edit.undo() { e.edit.shape.area() } else { NOTHING }
+}
+
+/// Where the picture lies in the window: its corner, and window pixels per picture pixel.
+@derive(Copy, Eq, Show)
+pub struct Place { pub x: i32, pub y: i32, pub scale: f32 }
+
+/// The picture under the bar, in the middle, and never enlarged.
+pub fn place(crop: core.Area, w: i32, h: i32, bar: i32) -> Place {
+    let room = std.num.max(h - bar, 1)
+    let sx = w.to_f32() / std.num.max(crop.w, 1).to_f32()
+    let sy = room.to_f32() / std.num.max(crop.h, 1).to_f32()
+    let scale: f32 = 1.0
+    if sx < scale { scale = sx }
+    if sy < scale { scale = sy }
+    Place { x: (w - (crop.w.to_f32() * scale).to_i32()) / 2, y: bar + (room - (crop.h.to_f32() * scale).to_i32()) / 2, scale }
+}
+
+/// The picture's pixel under a point of the window.
+pub fn Place.pixel(p: Place, crop: core.Area, x: i32, y: i32) -> core.Pt {
+    core.Pt { x: (x - p.x).to_f32() / p.scale + crop.x.to_f32(), y: (y - p.y).to_f32() / p.scale + crop.y.to_f32() }
+}
+
+/// Every button with its left edge and width at 96 DPI.
+fn buttons() -> Vec<(Button, i32, i32, str)> {
+    let out: Vec<(Button, i32, i32, str)> = []
+    let x: i32 = 8
+    for (tool, name) in [(Tool.Move, "Move"), (Tool.Arrow, "Arrow"), (Tool.Box, "Box"), (Tool.Pen, "Pen"), (Tool.Text, "Text"), (Tool.Blur, "Blur"), (Tool.Number, "Number"), (Tool.Crop, "Crop")] {
+        out.push((Button.Tool { tool }, x, 54, name.clone()))
+        x += 56
+    }
+    x += 6
+    for index in 0..COLORS.len() {
+        out.push((Button.Color { index }, x, 20, ""))
+        x += 24
+    }
+    x = LEAST_WIDTH - 8 - 3 * 46
+    for (button, name) in [(Button.Undo, "Undo"), (Button.Copy, "Copy"), (Button.Save, "Save")] {
+        out.push((button, x, 44, name.clone()))
+        x += 46
+    }
+    out
+}
+
+/// The button at a point of the bar, at 96 DPI.
+pub fn button_at(x: i32, y: i32) -> Option<Button> {
+    if y < 0 || y >= BAR { return .None }
+    for (button, left, w, _) in buttons() { if x >= left && x < left + w { return .Some(button) } }
+    .None
+}
+
+pub fn Editor.bar(e: Editor, width: i32, dpi: u32) -> Vec<draw.Shape> {
+    let out: Vec<draw.Shape> = [draw.Shape.Fill { x: 0, y: 0, w: width, h: draw.px(BAR, dpi), color: BACK }]
+    for (button, left, w, name) in buttons() {
+        let x = draw.px(left, dpi)
+        let on = match button {
+            .Tool { tool } => tool == e.tool
+            .Color { index } => index == e.color
+            _ => false
+        }
+        if button is .Color { index } {
+            if on { out.push(draw.Shape.Fill { x: x - draw.px(2, dpi), y: draw.px(10, dpi), w: draw.px(24, dpi), h: draw.px(24, dpi), color: WHITE }) }
+            out.push(draw.Shape.Fill { x, y: draw.px(12, dpi), w: draw.px(w, dpi), h: draw.px(20, dpi), color: COLORS[index] })
+            continue
+        }
+        if on { out.push(draw.Shape.Fill { x, y: draw.px(8, dpi), w: draw.px(w, dpi), h: draw.px(28, dpi), color: GREY }) }
+        out.push(draw.Shape.Text { x: x + draw.px(7, dpi), y: draw.px(13, dpi), w: draw.px(w - 7, dpi), size: draw.px(13, dpi), color: WHITE, right: false, text: name.clone() })
+    }
+    out
+}
+
+/// Four thin lines around `a`.
+pub fn outline(mut out: Vec<draw.Shape>, x: i32, y: i32, w: i32, h: i32, color: u32) {
+    out.push(draw.Shape.Fill { x: x - 1, y: y - 1, w: w + 2, h: 1, color })
+    out.push(draw.Shape.Fill { x: x - 1, y: y + h, w: w + 2, h: 1, color })
+    out.push(draw.Shape.Fill { x: x - 1, y, w: 1, h, color })
+    out.push(draw.Shape.Fill { x: x + w, y, w: 1, h, color })
+}

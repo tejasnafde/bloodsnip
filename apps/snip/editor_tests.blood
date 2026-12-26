@@ -1,0 +1,112 @@
+namespace snip
+
+fn sheet() -> Editor { Editor.open(Vec.filled<u32>(200 * 100, 0xFFFFFFFF), 200, 100, 96) }
+
+fn at(x: f32, y: f32) -> core.Pt { core.Pt { x, y } }
+
+fn changed(e: Editor) -> u64 {
+    let n: u64 = 0
+    for p in e.edit.finished(e.px).px { if p != 0xFFFFFFFF { n += 1 } }
+    n
+}
+
+test "an arrow is drawn, and undo takes it away" {
+    let e = sheet()
+    let _ = e.press(at(20.0, 50.0))
+    let dirty = e.drag(at(150.0, 50.0))
+    assert dirty.w > 120
+    let _ = e.release()
+    assert changed(e) > 400
+    let _ = e.undo()
+    assert changed(e) == 0
+}
+
+test "a click without a drag draws nothing" {
+    let e = sheet()
+    let _ = e.press(at(20.0, 50.0))
+    let _ = e.release()
+    assert e.edit.now.marks.len() == 0
+}
+
+test "a crop makes the finished picture smaller" {
+    let e = sheet()
+    e.tool = .Crop
+    let _ = e.press(at(10.0, 10.0))
+    let _ = e.drag(at(59.0, 29.0))
+    let _ = e.release()
+    let done = e.edit.finished(e.px)
+    assert done.shape.w == 50
+    assert done.shape.h == 20
+    // A slip of the mouse is not a crop.
+    let _ = e.press(at(12.0, 12.0))
+    let _ = e.drag(at(14.0, 14.0))
+    let _ = e.release()
+    assert e.edit.now.crop.w == 50
+}
+
+test "moving a mark is one step of undo" {
+    let e = sheet()
+    e.tool = .Box
+    let _ = e.press(at(20.0, 20.0))
+    let _ = e.drag(at(60.0, 60.0))
+    let _ = e.release()
+    e.tool = .Move
+    let _ = e.press(at(20.0, 40.0))
+    let _ = e.drag(at(25.0, 40.0))
+    let _ = e.drag(at(50.0, 40.0))
+    let _ = e.release()
+    assert e.edit.now.marks[0].a == at(50.0, 20.0)
+    let _ = e.undo()
+    assert e.edit.now.marks[0].a == at(20.0, 20.0)
+    // A press on nothing leaves no step behind.
+    let steps = e.edit.past.len()
+    let _ = e.press(at(190.0, 90.0))
+    let _ = e.release()
+    assert e.edit.past.len() == steps
+}
+
+test "typed text is kept, and empty text is not" {
+    let e = sheet()
+    e.tool = .Text
+    let _ = e.press(at(5.0, 5.0))
+    let _ = e.release()
+    assert e.typed(0x48)
+    assert e.typed(0xE9)
+    assert e.typed(8)
+    assert e.edit.now.marks[0].text == "H"
+    e.finish_text()
+    let _ = e.press(at(50.0, 50.0))
+    let _ = e.release()
+    e.finish_text()
+    assert e.edit.now.marks.len() == 1
+}
+
+test "numbers count up" {
+    let e = sheet()
+    e.tool = .Number
+    for _ in 0..2 {
+        let _ = e.press(at(50.0, 50.0))
+        let _ = e.release()
+    }
+    assert e.edit.now.marks[1].text == "2"
+}
+
+test "a point of the window finds its pixel, also in a crop shown smaller" {
+    let crop = core.Area { x: 100, y: 50, w: 2000, h: 1000 }
+    let p = place(crop, 1000, 844, 44)
+    assert p.scale == 0.5
+    assert p.x == 0
+    assert p.pixel(crop, 500, p.y + 250) == at(1100.0, 550.0)
+    // Small pictures keep their size.
+    assert place(core.Area { x: 0, y: 0, w: 10, h: 10 }, 1000, 844, 44).scale == 1.0
+}
+
+test "buttons do not overlap and fit in the window" {
+    let end: i32 = 0
+    for (button, x, w, _) in buttons() {
+        assert x >= end
+        end = x + w
+        assert button_at(x, 5) == .Some(button)
+    }
+    assert end <= LEAST_WIDTH
+}
