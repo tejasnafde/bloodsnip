@@ -51,6 +51,8 @@ Accessibility > Keyboard, and it stays switched after Bloodsnip quits, so give t
 On one Windows 11 26H2 laptop with two screens, at 100% and 125% scale. A script moved the mouse pointer and
 pressed the keys:
 
+- **Use Print Screen** in the tray menu, clicked on and off twice. The key opened Bloodsnip while it was on, and the
+  Snipping Tool while it was off.
 - Ctrl+Alt+S, Esc, Enter, and dragging on each screen and across both. The pixels on the clipboard matched the screen.
 - The preview, and opening the editor from it.
 - Arrow, box, pen, text, number, blur, crop and undo, and copying the result.
@@ -60,8 +62,8 @@ pressed the keys:
 For every change, Windows Server 2025 in CI takes a picture, compares it with the screen, draws an arrow, saves
 and copies it, and looks for leaks.
 
-**Not tested:** the editor on a scaled screen, the Move tool, the tray icon and its menu, stopping with a right click,
-"Start with Windows", and Print Screen with the Snipping Tool shortcut turned off in Windows' settings.
+**Not tested:** the editor on a scaled screen, the Move tool, the rest of the tray menu, stopping with a right click,
+and "Start with Windows".
 
 ## Build
 
