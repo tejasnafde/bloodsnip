@@ -54,8 +54,8 @@ fn run(move start: App) needs { Desktop } {
     // DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND
     let round: u32 = 2
     let _ = winapi.Dwm.set_attribute(app.preview, 33, mut round, 4)
-    // Print Screen may belong to another program. Ctrl+Alt+S always works then. MOD_NOREPEAT is 0x4000.
-    let _ = winapi.User.register_hot_key(app.overlay, 1, 0x4000, 0x2C)
+    if winapi.print_screen_is_free() { app.hold_print_screen(true) }
+    // MOD_NOREPEAT is 0x4000.
     let _ = winapi.User.register_hot_key(app.overlay, 2, 0x4003, 0x53)
     let explorer_restarted = winapi.User.register_message(winapi.wide("TaskbarCreated"))
     let side = draw.px(16, winapi.User.dpi_for_window(app.overlay)).to_u32()
@@ -420,11 +420,26 @@ fn save(png: [u8]) -> str needs { winapi.Kernel, winapi.Folders, std.Unsafe, std
 
 fn App.menu(mut a: App) needs { Desktop } {
     let starts = winapi.starts_with_windows(NAME)
-    match winapi.choose(a.overlay, [winapi.MenuItem { label: "Take a screenshot (Ctrl+Alt+S)" }, winapi.MenuItem { label: "Start with Windows", checked: starts }, winapi.MenuItem { label: "Quit" }]) {
+    let print_screen = winapi.print_screen_is_free()
+    match winapi.choose(a.overlay, [winapi.MenuItem { label: "Take a screenshot (Ctrl+Alt+S)" }, winapi.MenuItem { label: "Use Print Screen", checked: print_screen }, winapi.MenuItem { label: "Start with Windows", checked: starts }, winapi.MenuItem { label: "Quit" }]) {
         1 => a.begin()
-        2 => winapi.set_starts_with_windows(NAME, !starts)
-        3 => winapi.User.post_quit(0)
+        2 => {
+            // Let go first, or the Snipping Tool cannot have the key.
+            if print_screen { a.hold_print_screen(false) }
+            winapi.set_print_screen_free(!print_screen)
+            if !print_screen { a.hold_print_screen(true) }
+        }
+        3 => winapi.set_starts_with_windows(NAME, !starts)
+        4 => winapi.User.post_quit(0)
         _ => {}
+    }
+}
+
+fn App.hold_print_screen(a: App, on: bool) needs { winapi.User } {
+    if on {
+        let _ = winapi.User.register_hot_key(a.overlay, 1, 0x4000, 0x2C)
+    } else {
+        let _ = winapi.User.unregister_hot_key(a.overlay, 1)
     }
 }
 

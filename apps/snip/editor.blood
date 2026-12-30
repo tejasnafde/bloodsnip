@@ -11,7 +11,7 @@ pub const COLORS: [u32; 5] = [0xE5484D, 0xF5A524, 0x30A46C, 0x3E63DD, 0x111111]
 /// The height of the bar with the buttons, at 96 DPI.
 pub const BAR: i32 = 44
 /// The width that shows every button, at 96 DPI.
-pub const LEAST_WIDTH: i32 = 724
+pub const LEAST_WIDTH: i32 = 734
 
 const BACK: u32 = 0x202020
 const WHITE: u32 = 0xF2F2F2
@@ -218,8 +218,10 @@ fn buttons() -> Vec<(Button, i32, i32, str)> {
     let out: Vec<(Button, i32, i32, str)> = []
     let x: i32 = 8
     for (tool, name) in [(Tool.Move, "Move"), (Tool.Arrow, "Arrow"), (Tool.Box, "Box"), (Tool.Pen, "Pen"), (Tool.Text, "Text"), (Tool.Blur, "Blur"), (Tool.Number, "Number"), (Tool.Crop, "Crop")] {
-        out.push((Button.Tool { tool }, x, 54, name.clone()))
-        x += 56
+        // The longest name needs more room.
+        let w: i32 = if tool == Tool.Number { 64 } else { 54 }
+        out.push((Button.Tool { tool }, x, w, name.clone()))
+        x += w + 2
     }
     x += 6
     for index in 0..COLORS.len() {

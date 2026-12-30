@@ -4,6 +4,9 @@ namespace winapi
 /// `HKEY_CURRENT_USER`.
 const USER_ROOT: u64 = 0xFFFFFFFF80000001
 const RUN_KEY: str = r"Software\Microsoft\Windows\CurrentVersion\Run"
+const KEYBOARD_KEY: str = r"Control Panel\Keyboard"
+/// Windows' own setting: Print Screen opens the Snipping Tool. On in Windows 11 when it is missing.
+const SNIPPING_VALUE: str = "PrintScreenKeyForSnippingEnabled"
 
 /// Whether the taskbar is dark. Dark when Windows does not say.
 pub fn taskbar_is_dark() -> bool needs { Registry } {
@@ -37,4 +40,22 @@ pub fn set_starts_with_windows(app: str, on: bool) needs { Registry, Kernel } {
     command.push(0)
     // REG_SZ
     let _ = Registry.set_text(USER_ROOT, wide(RUN_KEY), wide(app), 1, command, (command.len() * 2).to_u32())
+}
+
+/// Whether Windows leaves Print Screen to programs that ask for it with `register_hot_key`. While it
+/// does not, that call still succeeds, but the Snipping Tool gets the key.
+pub fn print_screen_is_free() -> bool needs { Registry } {
+    let snipping: u32 = 1
+    let bytes: u32 = 4
+    // RRF_RT_REG_DWORD
+    let status = Registry.get_value(USER_ROOT, wide(KEYBOARD_KEY), wide(SNIPPING_VALUE), 0x10, 0, mut snipping, mut bytes)
+    status == 0 && snipping == 0
+}
+
+/// Takes Print Screen from the Snipping Tool, or gives it back. Windows follows at once, but a program
+/// that still holds the key keeps it.
+pub fn set_print_screen_free(on: bool) needs { Registry } {
+    let data: Vec<u32> = [if on { 0u32 } else { 1u32 }]
+    // REG_DWORD
+    let _ = Registry.set_number(USER_ROOT, wide(KEYBOARD_KEY), wide(SNIPPING_VALUE), 4, data, 4)
 }
