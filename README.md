@@ -2,36 +2,72 @@
 
 A small screenshot tool for Windows 11, written in [Blood](https://blood-lang.org).
 
-Press **Print Screen** or **Ctrl+Alt+S**, drag, and paste: the picture is on the clipboard when the
-mouse button comes up. A small preview stays for six seconds. Click it to draw on the picture.
+[![Windows](https://github.com/tejasnafde/bloodsnip/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/tejasnafde/bloodsnip/actions/workflows/windows.yml)
 
-**Early work.** Windows CI takes a picture, compares it with the screen, draws an arrow, saves and
-copies it. It runs on Windows Server 2025 with one screen. Nobody has used it on Windows 11 yet, on
-several screens, or on a scaled one.
+![The editor with an arrow, a box, a pen line, text and a number drawn on a picture](docs/editor.png)
+
+It waits in the tray. Press **Ctrl+Alt+S**, drag over an area, and paste: the picture is on the clipboard
+when the mouse button comes up. A small preview stays for about six seconds. Click it to draw on the picture,
+then copy it again or save it as a PNG. Nothing is saved unless you ask.
+
+**Early work.** Expect rough edges.
+
+## Download
+
+Get `bloodsnip.exe` from the [releases page](https://github.com/tejasnafde/bloodsnip/releases) and run it. There is no
+installer. The build is not signed, so Windows may warn you before it starts. It needs Microsoft's Visual C++
+runtime, which many PCs already have.
+
+To quit, right-click the tray icon.
 
 ## Keys
 
 | Where | Key | What |
 |---|---|---|
+| Anywhere | Ctrl+Alt+S | Starts choosing an area |
 | Choosing | Enter | Takes all screens |
 | Choosing | Esc or right click | Stops |
 | Editor | Ctrl+C | Copies the picture and closes the editor |
 | Editor | Ctrl+S | Saves a PNG in Pictures\Screenshots |
 | Editor | Ctrl+Z | Undoes the last step |
 
-The editor has arrows, boxes, a pen, text, blur, numbers and a crop. **Blur is not a safe way to hide
-a secret**: cut it off, or cover it.
+The editor has arrows, boxes, a pen, text, blur, numbers and a crop.
 
-Print Screen stays with another program that took it first. Ctrl+Alt+S works either way.
+## Limits
+
+- **Print Screen** opens Windows' own Snipping Tool on a Windows 11 PC with the default settings. Bloodsnip
+  asks for the key too, but did not get it there. Use Ctrl+Alt+S.
+- **Blur is not a safe way to hide a secret.** Cut it off, or cover it.
+- It takes areas and whole screens. It does not pick a window, scroll, or record video.
+- The next picture you open in the editor replaces the one that is there.
+
+## What was tested
+
+On one Windows 11 26H2 laptop with two screens, at 100% and 125% scale. A script moved the mouse pointer and
+pressed the keys:
+
+- Ctrl+Alt+S, Esc, Enter, and dragging on each screen and across both. The pixels on the clipboard matched the screen.
+- The preview, and opening the editor from it.
+- Arrow, box, pen, text, number, blur, crop and undo, and copying the result.
+- Saving a PNG. Its pixels matched the editor.
+- Quitting. It used 5 MB of private memory after five pictures.
+
+For every change, Windows Server 2025 in CI takes a picture, compares it with the screen, draws an arrow, saves
+and copies it, and looks for leaks.
+
+**Not tested:** the editor on a scaled screen, the Move tool, the tray icon and its menu, stopping with a right click,
+"Start with Windows", and Print Screen with the Snipping Tool shortcut turned off in Windows' settings.
 
 ## Build
 
 You need Blood 0.0.23, Clang, the Visual Studio C++ build tools and a Windows SDK.
 
+    blood pkg fetch
     blood test
     blood build snip.main -o bloodsnip.exe
 
 No C is involved. `tools/check-win32.py` compares the Windows calls with the mingw-w64 headers.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the other checks, and what CI proves.
 
 ## Licence
 
