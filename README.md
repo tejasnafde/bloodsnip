@@ -25,6 +25,7 @@ To quit, right-click the tray icon.
 | Where | Key | What |
 |---|---|---|
 | Anywhere | Ctrl+Alt+S | Starts choosing an area |
+| Anywhere | Print Screen | The same, after you turn it on (see below) |
 | Choosing | Enter | Takes all screens |
 | Choosing | Esc or right click | Stops |
 | Editor | Ctrl+C | Copies the picture and closes the editor |
@@ -33,10 +34,14 @@ To quit, right-click the tray icon.
 
 The editor has arrows, boxes, a pen, text, blur, numbers and a crop.
 
+### Print Screen
+
+Windows 11 opens its own Snipping Tool with this key. To give the key to Bloodsnip, right-click the tray icon and
+choose **Use Print Screen**. Choose it again to give the key back. This switches the same setting as Settings >
+Accessibility > Keyboard, and it stays switched after Bloodsnip quits, so give the key back before you remove Bloodsnip.
+
 ## Limits
 
-- **Print Screen** opens Windows' own Snipping Tool on a Windows 11 PC with the default settings. Bloodsnip
-  asks for the key too, but did not get it there. Use Ctrl+Alt+S.
 - **Blur is not a safe way to hide a secret.** Cut it off, or cover it.
 - It takes areas and whole screens. It does not pick a window, scroll, or record video.
 - The next picture you open in the editor replaces the one that is there.

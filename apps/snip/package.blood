@@ -1,7 +1,7 @@
 /// Bloodsnip: a screenshot tool in the tray.
 Package {
     name: "snip"
-    version: "0.1.0"
+    version: "0.1.1"
     entry: "snip.main"
     caps: [.Fs]
     deps: [

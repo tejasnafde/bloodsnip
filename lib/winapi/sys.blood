@@ -109,6 +109,7 @@ pub shareable extern service Registry {
     fn get_value(root: u64, @ptr key: [u16], @ptr name: [u16], flags: u32, kind: u64, mut data: u32, mut bytes: u32) -> i32 = "RegGetValueW";
     fn has_value(root: u64, @ptr key: [u16], @ptr name: [u16], flags: u32, kind: u64, data: u64, bytes: u64) -> i32 = "RegGetValueW";
     fn set_text(root: u64, @ptr key: [u16], @ptr name: [u16], kind: u32, @ptr data: [u16], bytes: u32) -> i32 = "RegSetKeyValueW";
+    fn set_number(root: u64, @ptr key: [u16], @ptr name: [u16], kind: u32, @ptr data: [u32], bytes: u32) -> i32 = "RegSetKeyValueW";
     fn delete_value(root: u64, @ptr key: [u16], @ptr name: [u16]) -> i32 = "RegDeleteKeyValueW";
 }
 
