@@ -52,7 +52,8 @@ pub fn print_screen_is_free() -> bool needs { Registry } {
     status == 0 && snipping == 0
 }
 
-/// Takes Print Screen from the Snipping Tool, or gives it back. Windows follows at once.
+/// Takes Print Screen from the Snipping Tool, or gives it back. Windows follows at once, but a program
+/// that still holds the key keeps it.
 pub fn set_print_screen_free(on: bool) needs { Registry } {
     let data: Vec<u32> = [if on { 0u32 } else { 1u32 }]
     // REG_DWORD
